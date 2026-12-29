@@ -18,7 +18,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import io.github.kniv001.apkworkbench.BuildConfig
+import io.github.kniv001.apkworkbench.ai.GoModel
 import io.github.kniv001.apkworkbench.R
 import io.github.kniv001.apkworkbench.core.session.*
 import io.github.kniv001.apkworkbench.core.workspace.ReadWorkspace
@@ -29,6 +29,7 @@ internal fun ChatScreen(
 ) {
     val state by chat.state.collectAsState()
     val project = workspace.project
+    val remote = chat.provider?.options?.collectAsState()?.value?.choices?.get(project.id)
     val book = state.conversation?.takeIf { it.project == project.id }
     var history by rememberSaveable { mutableStateOf(false) }
     val positions = rememberSaveableStateHolder()
@@ -65,14 +66,14 @@ internal fun ChatScreen(
                 positions.SaveableStateProvider(book.selected) {
                     key(book.selected) {
                         if (book.turns.isEmpty()) {
-                            StartChat(book.enabled, book.draft.isBlank()) { chat.send(book.selected, it) }
+                            StartChat(book.enabled, book.draft.isBlank(), remote) { chat.send(book.selected, it, remote) }
                         } else {
                             Timeline(book, workspace.snapshot.id.revision) { chat.older(book.selected) }
                         }
                     }
                 }
             }
-            Composer(book, chat)
+            Composer(book, chat, remote)
         }
     }
     if (history && book != null) {
@@ -84,7 +85,7 @@ internal fun ChatScreen(
 }
 
 @Composable
-private fun StartChat(enabled: Boolean, suggest: Boolean, send: (String) -> Unit) {
+private fun StartChat(enabled: Boolean, suggest: Boolean, remote: GoModel?, send: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     Column(
         Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 26.dp),
@@ -98,10 +99,14 @@ private fun StartChat(enabled: Boolean, suggest: Boolean, send: (String) -> Unit
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            stringResource(if (enabled) R.string.chat_note else R.string.chat_disabled_note),
+            when {
+                !enabled -> stringResource(R.string.chat_disabled_note)
+                remote != null -> stringResource(R.string.go_note)
+                else -> stringResource(R.string.chat_note)
+            },
             style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
         )
-        if (enabled && suggest) {
+        if (enabled && suggest && remote == null) {
             Spacer(Modifier.height(24.dp))
             for (id in listOf(R.string.chat_list, R.string.chat_largest)) {
                 val prompt = stringResource(id)
@@ -120,19 +125,11 @@ private fun StartChat(enabled: Boolean, suggest: Boolean, send: (String) -> Unit
 }
 
 @Composable
-private fun Composer(book: Conversation, chat: ChatController) {
+private fun Composer(book: Conversation, chat: ChatController, remote: GoModel?) {
     val colors = MaterialTheme.colorScheme
     val session = book.selected
     val last = book.turns.lastOrNull()
     var input by remember(session, last?.id) { mutableStateOf(book.draft) }
-    var menu by remember { mutableStateOf(false) }
-    var go by remember(session) { mutableStateOf(false) }
-    if (go && BuildConfig.BUILD_TYPE == "plan" && book.enabled && !book.running) {
-        GoDialog(input, dismiss = { go = false }) { request ->
-            go = false
-            chat.send(session, input, request)
-        }
-    }
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Surface(
             Modifier.widthIn(max = 760.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
@@ -164,38 +161,12 @@ private fun Composer(book: Conversation, chat: ChatController) {
                     color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
                 )
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Box {
-                        TextButton(onClick = { menu = true }, modifier = Modifier.testTag("model")) {
-                            Text(stringResource(if (book.enabled) R.string.chat_model else R.string.chat_off),
-                                color = colors.onSurfaceVariant)
-                            Icon(painterResource(R.drawable.ic_chevron), null, Modifier.size(16.dp), colors.onSurfaceVariant)
-                        }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.chat_model)) },
-                                modifier = Modifier.testTag("enableModel"),
-                                onClick = { menu = false; chat.enable(book.project, true) },
-                            )
-                            if (BuildConfig.BUILD_TYPE == "plan" && book.enabled && !book.running) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.go_test)) },
-                                    modifier = Modifier.testTag("testGo"),
-                                    onClick = { menu = false; go = true },
-                                )
-                            }
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.chat_turn_off)) },
-                                modifier = Modifier.testTag("disableModel"),
-                                onClick = { menu = false; chat.enable(book.project, false) },
-                            )
-                        }
-                    }
-                    Spacer(Modifier.weight(1f))
+                    Box(Modifier.weight(1f)) { ModelPicker(book, chat, remote) }
                     val running = last?.status == ReplyState.STREAMING
                     FilledIconButton(
                         onClick = {
                             if (running) chat.stop(session, last.id)
-                            else chat.send(session, input)
+                            else chat.send(session, input, remote)
                         },
                         enabled = running || (input.isNotBlank() && book.enabled),
                         modifier = Modifier.testTag(if (running) "stop" else "send"),

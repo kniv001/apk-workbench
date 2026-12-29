@@ -3,6 +3,8 @@ package io.github.kniv001.apkworkbench.features
 import android.app.Application
 import android.util.Log
 import io.github.kniv001.apkworkbench.ai.DemoModel
+import io.github.kniv001.apkworkbench.ai.GoProvider
+import io.github.kniv001.apkworkbench.data.GoKeyStore
 import io.github.kniv001.apkworkbench.data.SessionDatabase
 import io.github.kniv001.apkworkbench.BuildConfig
 import androidx.lifecycle.AndroidViewModel
@@ -38,6 +40,7 @@ internal class ProjectsModel(application: Application) : AndroidViewModel(applic
     val chat = ChatController(
         SessionDatabase(application),
         DemoModel(application.resources.configuration.locales[0].language == "zh"),
+        if (BuildConfig.BUILD_TYPE == "plan") GoProvider(GoKeyStore(application)) else null,
     )
     private val current = MutableStateFlow(WorkbenchState())
     val state = current.asStateFlow()

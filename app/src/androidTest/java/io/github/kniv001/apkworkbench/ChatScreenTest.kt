@@ -8,7 +8,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.kniv001.apkworkbench.ai.GoEndpoint
 import io.github.kniv001.apkworkbench.ai.GoTransport
 import io.github.kniv001.apkworkbench.ai.ReplyModel
-import io.github.kniv001.apkworkbench.features.GoDialog
+import io.github.kniv001.apkworkbench.ai.GoProvider
+import io.github.kniv001.apkworkbench.data.GoKeyStore
 import io.github.kniv001.apkworkbench.core.project.Project
 import io.github.kniv001.apkworkbench.core.workspace.MemorySource
 import io.github.kniv001.apkworkbench.core.workspace.ReadWorkspace
@@ -34,42 +35,67 @@ class ChatScreenTest {
         compose.onNodeWithTag(tag).performClick()
     }
 
-    @Test fun trainingConsentIsBoundToOneVisibleQuestion() {
-        val question = androidx.compose.runtime.mutableStateOf("probe")
-        val fake = GoTransport { endpoint, key, _, _ ->
-            check(endpoint == GoEndpoint.MODELS && key == null)
-            """{"data":[{"id":"fixture","type":"chat","go":{"training":true},
-                "cost":{"text":{"input":{"price":0},"output":{"price":0}}},
-                "api":{"chat-completions":{"base_url":"https://opencode.ai/inference/go/openai/v1"}}}]}"""
-                .byteInputStream()
-        }
-        val sent = mutableListOf<String>()
-        compose.runOnUiThread {
-            compose.activity.setContent {
-                MaterialTheme {
-                    GoDialog(question.value, dismiss = {}, transport = fake) { sent.add(it.name) }
+    @Test fun selectRemoteOnceAndSendTwiceWithoutReenteringKey() {
+        val app = compose.activity.application
+        val vault = GoKeyStore(app, "test-" + java.util.UUID.randomUUID())
+        val sent = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val fake = GoTransport { endpoint, key, _, body ->
+            check(key == "test-only")
+            when (endpoint) {
+                GoEndpoint.MODELS -> {
+                    val row = """{"id":"alpha","type":"chat","go":{"training":true},
+                        "cost":{"text":{"input":{"price":0},"output":{"price":0}}},
+                        "api":{"chat-completions":{"base_url":"https://opencode.ai/inference/go/openai/v1"}}}"""
+                    """{"data":[$row,${row.replace("alpha", "beta")}]}"""
                 }
-            }
+                GoEndpoint.USAGE ->
+                    """{"usage":{"rolling":{"status":"ok"},"weekly":{"status":"ok"},"monthly":{"status":"ok"}}}"""
+                GoEndpoint.CHAT -> {
+                    sent.add(requireNotNull(body))
+                    """data: {"choices":[{"delta":{"content":"reply ${sent.size}"}}]}
+                       |data: [DONE]""".trimMargin()
+                }
+            }.byteInputStream()
         }
-        await(hasTestTag("goConsent"))
-        val consent = compose.onNodeWithTag("goConsent")
-        val send = compose.onNodeWithTag("goSend")
-        val field = compose.onNodeWithTag("goKey")
-        consent.assertIsOff()
-        field.performTextInput("test-only")
-        send.assertIsNotEnabled()
-        consent.performClick()
-        send.assertIsEnabled()
-        compose.runOnIdle { question.value = "different probe" }
-        consent.assertIsOff()
-        send.assertIsNotEnabled()
-        consent.performClick()
-        send.assertIsNotEnabled()
-        field.performTextInput("test-only")
-        send.assertIsEnabled().performClick()
-        consent.assertIsOff()
-        send.assertIsNotEnabled()
-        compose.runOnIdle { check(sent == listOf("fixture")) }
+        val go = GoProvider(vault, fake)
+        val controller = ChatController(SessionDatabase(app, null), ReplyModel { _, _ -> error("No fallback") }, go)
+        val source = ReadWorkspace.open(Project("Fixture", "demo"), MemorySource("demo", emptyMap()))
+        try {
+            controller.attach(source)
+            compose.runOnUiThread {
+                compose.activity.setContent { MaterialTheme { ChatScreen(source, controller, {}, {}) } }
+            }
+            tap("model")
+            tap("goSettings")
+            compose.onNodeWithTag("goTraining").assertIsOff()
+            compose.onNodeWithTag("goKey").performTextInput("test-only")
+            tap("goSave")
+            await(hasText(app.getString(R.string.go_none)))
+            compose.onNodeWithTag("goModel:beta").assertDoesNotExist()
+            tap("goSettings")
+            compose.onNodeWithText("test-only").assertDoesNotExist()
+            tap("goTraining")
+            tap("goSave")
+            tap("goModel:beta")
+            await(hasTestTag("model") and hasText("beta"))
+            for (n in 1..2) {
+                compose.onNodeWithTag("message").performTextInput("probe $n")
+                tap("send")
+                await(hasText("reply $n"))
+                await(hasTestTag("send"))
+                compose.onNodeWithTag("goKey").assertDoesNotExist()
+            }
+            check(sent.size == 2 && sent.all { org.json.JSONObject(it).getString("model") == "beta" })
+            tap("model")
+            tap("goSettings")
+            tap("goClear")
+            await(hasTestTag("model") and hasText(app.getString(R.string.chat_model)))
+            check(vault.read() == null)
+        } finally {
+            controller.close()
+            source.close()
+            vault.clear()
+        }
     }
 
     @Test fun composeSendStopSwitchAndRestoreDraft() {

@@ -1,7 +1,8 @@
 package io.github.kniv001.apkworkbench.features
 
 import io.github.kniv001.apkworkbench.ai.GoDenied
-import io.github.kniv001.apkworkbench.ai.GoReply
+import io.github.kniv001.apkworkbench.ai.GoModel
+import io.github.kniv001.apkworkbench.ai.GoProvider
 import io.github.kniv001.apkworkbench.ai.ProjectIndex
 import io.github.kniv001.apkworkbench.ai.ReplyModel
 import io.github.kniv001.apkworkbench.core.session.*
@@ -23,6 +24,7 @@ internal data class ChatState(
 internal class ChatController(
     private val store: SessionStore,
     private val model: ReplyModel,
+    val provider: GoProvider? = null,
 ) : AutoCloseable {
     private val lane = Dispatchers.IO.limitedParallelism(1)
     private val scope = CoroutineScope(SupervisorJob() + lane)
@@ -66,6 +68,7 @@ internal class ChatController(
         workspace = next
         limit = HISTORY_PAGE
         if (next != null) {
+            provider?.restore()
             store.recover(next.project.id)
             reload()
         }
@@ -73,6 +76,7 @@ internal class ChatController(
 
     suspend fun forget(project: String) = withContext(lane) {
         check(project != workspace?.project?.id)
+        provider?.select(project, null)
         store.forget(project)
     }
 
@@ -104,12 +108,13 @@ internal class ChatController(
         current.value = current.value.copy(conversation = view.copy(draft = text))
     }
 
-    fun send(session: Long, prompt: String, go: GoReply? = null) = post {
+    fun send(session: Long, prompt: String, go: GoModel? = null) = post {
         val source = workspace ?: return@post
         val view = book ?: return@post
         if (view.selected != session || !view.enabled || session in streams ||
             prompt.isBlank() || prompt.length > MAX_INPUT
         ) return@post
+        if (go != provider?.options?.value?.choices?.get(view.project)) return@post
         val turn = Turn(prompt, source.snapshot.id.revision, goModel = go?.name)
         store.begin(session, turn)
         // Read and collect on one IO coroutine. A truncated stream must not drop
@@ -117,7 +122,8 @@ internal class ChatController(
         val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             try {
                 val response = if (go != null) {
-                    go.stream(prompt, view.project, session)
+                    val reply = provider?.reply(view.project, go) ?: throw GoDenied()
+                    reply.stream(prompt, view.project, session)
                 } else {
                     source.verifySnapshot { !isActive }
                     model.stream(prompt, ProjectIndex(source.snapshot))

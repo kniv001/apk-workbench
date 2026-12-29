@@ -101,7 +101,7 @@ class GoContractTest {
         assertTrue(fake.calls.all { it == GoEndpoint.MODELS })
     }
 
-    @Test fun trainingRequiresConsentForEachQuestion() {
+    @Test fun trainingRequiresEnabledPreferenceAndZeroCost() {
         val fake = Fixture().apply { models = catalog.replace("false", "true") }
         fun ask(allow: Boolean) = runBlocking {
             GoReply(contributor, "test-only", fake, allowTraining = allow).stream("OK", "p", 1).toList()
@@ -114,6 +114,26 @@ class GoContractTest {
         fake.usage = ok.replaceFirst("ok", "limited")
         assertThrows(GoDenied::class.java) { ask(true) }
         assertEquals(1, fake.bodies.size)
+    }
+
+    @Test fun removingKeyDuringPreflightPreventsChatRequest() = runBlocking {
+        val store = object : GoAccountStore {
+            var account: GoAccount? = GoAccount("test-only", false, mapOf("p" to regular))
+            override fun read() = account
+            override fun write(account: GoAccount) { this.account = account }
+            override fun clear() { account = null }
+        }
+        val fake = Fixture()
+        lateinit var provider: GoProvider
+        provider = GoProvider(store, GoTransport { endpoint, key, session, body ->
+            if (endpoint == GoEndpoint.USAGE) runBlocking { provider.clear() }
+            fake.open(endpoint, key, session, body)
+        })
+        provider.restore()
+        val pending = provider.reply("p", regular)
+        assertThrows(GoDenied::class.java) { runBlocking { pending.stream("probe", "p", 1).toList() } }
+        assertEquals(listOf(GoEndpoint.MODELS, GoEndpoint.USAGE), fake.calls)
+        assertTrue(fake.bodies.isEmpty())
     }
 
     @Test fun parseChunksAndIsolateConversationHeaders() = runBlocking {
@@ -147,11 +167,16 @@ class GoContractTest {
 
     @Test fun simulatedGoUsesRealTimelineAndPreservesProviderOnReopen() = runBlocking {
         val db = SessionDatabase(InstrumentationRegistry.getInstrumentation().targetContext, null)
-        val app = ChatController(db, ReplyModel { _, _ -> error("No fallback") })
         val project = Project("secret-name", "demo")
         val workspace = ReadWorkspace.open(project, MemorySource("demo", mapOf("hidden.txt" to byteArrayOf(1))))
         val fake = Fixture()
-        val go = GoReply(regular, "test-only", fake)
+        val prefs = object : GoAccountStore {
+            override fun read() = GoAccount("test-only", false, mapOf(project.id to regular))
+            override fun write(account: GoAccount) = error("Unexpected update")
+            override fun clear() = error("Unexpected reset")
+        }
+        val app = ChatController(db, ReplyModel { _, _ -> error("No fallback") }, GoProvider(prefs, fake))
+        val go = regular
         suspend fun waitFor(match: (Conversation) -> Boolean) = withTimeout(5000) {
             app.state.mapNotNull { it.conversation }.first(match)
         }

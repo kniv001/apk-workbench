@@ -120,7 +120,7 @@ internal object GoCatalog {
 
     fun check(transport: GoTransport, key: String, selected: GoModel, allowTraining: Boolean = false) {
         if (selected.training && !allowTraining) throw GoDenied()
-        // Consent is bound to the exact policy shown in the confirmation dialog.
+        // Recheck the exact selection, including its policy, before every message.
         if (selected !in candidates(transport, key)) throw GoDenied()
         val usage = transport.open(GoEndpoint.USAGE, key, null, null).limited()
             .use { JSONObject(it.readText()).getJSONObject("usage") }
@@ -136,16 +136,18 @@ internal class GoReply(
     private val key: String,
     private val transport: GoTransport = GoHttps,
     private val allowTraining: Boolean = false,
+    private val stillSelected: () -> Boolean = { true },
 ) {
     val name get() = selected.name
 
     fun stream(prompt: String, project: String, session: Long): Flow<String> = flow {
-        require(key.length in 8..512 && key.all { it.code in 33..126 })
+        require(GoAccount.validToken(key))
         GoCatalog.check(transport, key, selected, allowTraining)
         currentCoroutineContext().ensureActive()
         val conversation = UUID.nameUUIDFromBytes("apk-workbench/$project/$session".toByteArray()).toString()
         val payload = JSONObject().put("model", name).put("stream", true).put("max_tokens", 512)
             .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", prompt)))
+        if (!stillSelected()) throw GoDenied()
         transport.open(GoEndpoint.CHAT, key, conversation, payload.toString()).limited().use { input ->
             var any = false
             while (true) {
