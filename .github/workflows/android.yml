@@ -24,11 +24,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Install Android SDK and command-line tools
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
       - uses: gradle/actions/setup-gradle@v6
         with:
           cache-provider: basic
-      - name: Provision Android SDK
-        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
       - name: Check and build app and instrumented tests
         run: ./gradlew --console=plain check assembleDebug assembleDebugAndroidTest
       - name: Check the packaged launcher and offline permissions
