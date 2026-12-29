@@ -1,12 +1,13 @@
 package io.github.kniv001.apkworkbench.features
 
 import android.app.Application
+import android.util.Log
+import io.github.kniv001.apkworkbench.BuildConfig
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.kniv001.apkworkbench.core.project.Project
 import io.github.kniv001.apkworkbench.core.workspace.Entry
 import io.github.kniv001.apkworkbench.core.workspace.Problem
-import io.github.kniv001.apkworkbench.core.workspace.ReadSlice
 import io.github.kniv001.apkworkbench.core.workspace.ReadWorkspace
 import io.github.kniv001.apkworkbench.core.workspace.WorkspaceException
 import io.github.kniv001.apkworkbench.data.ProjectStore
@@ -24,7 +25,8 @@ import kotlinx.coroutines.withContext
 internal data class WorkbenchState(
     val recent: List<Project> = emptyList(),
     val workspace: ReadWorkspace? = null,
-    val page: ReadSlice? = null,
+    val view: FileView? = null,
+    val request: OpenRequest? = null,
     val busy: Boolean = false,
     val problem: Problem? = null,
 )
@@ -43,15 +45,49 @@ internal class ProjectsModel(application: Application) : AndroidViewModel(applic
     fun open(key: String, grant: Boolean = false) {
         execute { old ->
             val (workspace, first) = store.open(key, grant) { !isActive }
-            old.copy(recent = store.recent(), workspace = workspace, page = first)
+            if (BuildConfig.DEBUG && workspace.snapshot.indexed) {
+                Log.i("AW.Window", "indexed entries=${workspace.snapshot.entries.size} source=${workspace.stats().bytesRead}")
+            }
+            val initial = first?.let { page ->
+                FileOpening.defaultViewer(page)?.let { FileView(workspace.snapshot.entries.first(), it, inDetail = false) }
+            }
+            old.copy(recent = store.recent(), workspace = workspace, view = initial, request = null)
         }
     }
 
-    fun select(entry: Entry, offset: Long = 0) {
+    fun showFiles() {
+        val state = current.value
+        current.value = state.copy(view = state.view?.copy(inDetail = false))
+    }
+
+    fun choose(request: OpenRequest?) {
+        task?.cancel()
+        current.value = current.value.copy(request = request, busy = false)
+    }
+
+    fun select(entry: Entry, explicit: Viewer?) {
+        if (explicit == null && !FileOpening.hasDefault(entry.ref.path)) {
+            choose(OpenRequest(entry))
+            return
+        }
+        current.value = current.value.copy(request = null)
         execute { old ->
             val workspace = old.workspace ?: return@execute old
-            val page = workspace.read(entry.ref, offset, cancelled = { !isActive })
-            old.copy(page = page)
+            val viewer = explicit ?: FileOpening.defaultViewer(
+                workspace.read(entry.ref, cancelled = { !isActive }),
+            )
+            if (viewer == null) old.copy(request = OpenRequest(entry))
+            else old.copy(view = FileView(entry, viewer))
+        }
+    }
+
+    fun windowFailed(workspace: ReadWorkspace, failure: Problem) {
+        if (workspace !== current.value.workspace || failure == Problem.CANCELLED) return
+        if (failure == Problem.NOT_SEEKABLE) {
+            current.value = current.value.copy(view = null, problem = failure)
+        } else {
+            close()
+            current.value = current.value.copy(problem = failure)
         }
     }
 

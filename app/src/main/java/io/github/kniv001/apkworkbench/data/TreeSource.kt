@@ -2,6 +2,8 @@ package io.github.kniv001.apkworkbench.data
 
 import android.content.ContentResolver
 import android.net.Uri
+import android.os.ParcelFileDescriptor
+import java.io.IOException
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import io.github.kniv001.apkworkbench.core.workspace.Child
@@ -36,7 +38,7 @@ internal class TreeSource(
         val uri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent ?: rootId)
         val columns = arrayOf(
             Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
-            Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE,
+            Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED,
         )
         val cursor = resolver.query(uri, columns, null, null, null)
             ?: throw WorkspaceException(Problem.UNAVAILABLE)
@@ -49,8 +51,26 @@ internal class TreeSource(
                 val name = it.getString(1) ?: throw WorkspaceException(Problem.UNSAFE)
                 val directory = it.getString(2) == Document.MIME_TYPE_DIR
                 val size = if (it.isNull(3)) null else it.getLong(3)
-                visit(Child(name, id, directory, size))
+                val version = if (it.isNull(4)) null else it.getLong(4).toString()
+                visit(Child(name, id, directory, size?.takeIf { n -> n >= 0 }, version))
             }
+        }
+    }
+
+    override fun openAt(child: Child, offset: Long): InputStream {
+        val uri = DocumentsContract.buildDocumentUriUsingTree(tree, child.key)
+        val fd = resolver.openFileDescriptor(uri, "r") ?: throw WorkspaceException(Problem.UNAVAILABLE)
+        val input = ParcelFileDescriptor.AutoCloseInputStream(fd)
+        try {
+            val length = fd.statSize
+            if (length >= 0 && length != child.size) throw WorkspaceException(Problem.CHANGED)
+            // Do not skip through a provider pipe or copy an entire cloud file.
+            input.channel.position(offset)
+            return input
+        } catch (e: Exception) {
+            input.close()
+            if (e is IOException) throw WorkspaceException(Problem.NOT_SEEKABLE, e)
+            throw e
         }
     }
 

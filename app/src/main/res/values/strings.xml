@@ -4,8 +4,8 @@
     <string name="close">Close</string>
     <string name="build_details">Build details</string>
     <string name="sample_name">Atlas</string>
-    <string name="intro">Open a small folder to inspect a snapshot. Your original files stay untouched.</string>
-    <string name="bounds">Entries ≤ %1$d · Size ≤ %2$d MiB · Depth ≤ %3$d</string>
+    <string name="intro">Select a folder to browse. Your original files stay untouched.</string>
+    <string name="bounds">Entries ≤ %1$d · Depth ≤ %2$d · Seekable file ≤ 2 GiB</string>
     <string name="choose_folder">Open folder</string>
     <string name="try_sample">Open sample</string>
     <string name="recent">Recent projects</string>
@@ -25,12 +25,6 @@
     <string name="change_note">Source changed. This view uses a new snapshot.</string>
     <string name="empty_folder">This folder contains no files.</string>
     <string name="preview_empty">Empty file</string>
-    <string name="preview_text">Text</string>
-    <string name="preview_hex">Hex</string>
-    <string name="read_range">%1$d–%2$d of %3$d B</string>
-    <string name="range_limit">Limit %1$d B per read</string>
-    <string name="previous">Previous</string>
-    <string name="next">Next</string>
     <string name="back_files">Files</string>
     <string name="problem_title">Workspace notice</string>
     <string name="unavailable">Cannot read this folder. Check that it is available and try again.</string>
@@ -42,8 +36,27 @@
     <string name="closed">The project is closed. Reopen it to continue.</string>
     <string name="bad_range">The requested bytes fall outside this file.</string>
     <string name="storage">Could not save the project record. Check available space.</string>
-    <string name="sample_readme" translatable="false"># 山海图集   /   Atlas\n\n一份可离线浏览的城市地图样本。\n\n01   config/palette.json\n       地图色板与主题色\n\n02   notes/locations.csv\n       城市与地理坐标\n\n03   tiles/preview.bin\n       分页查看二进制数据</string>
+    <string name="sample_readme" translatable="false"># 山海图集   /   Atlas\n\n一份可离线浏览的城市地图样本。\n\n01   config/palette.json\n       地图色板与主题色\n\n02   notes/locations.csv\n       城市与地理坐标\n\n03   tiles/preview.bin\n       连续浏览二进制数据</string>
     <string name="search">Search projects</string>
     <string name="no_match">No matching projects</string>
     <string name="options">Options for %1$s</string>
+    <string name="compare">Compare</string>
+    <string name="show_files">Show files</string>
+    <string name="hide_files">Collapse files</string>
+    <string name="close_compare">Exit comparison</string>
+    <string name="offset">Offset</string>
+    <string name="return_preview">Back to preview</string>
+    <string name="open_with">Open with</string>
+    <string name="viewer_text">Text</string>
+    <string name="viewer_hex">Hexadecimal</string>
+    <string name="not_seekable">This provider cannot seek. Choose a seekable local file.</string>
+    <string name="indexed">Index</string>
+    <string name="unverified">Partial verification</string>
+    <string name="seek">Seek in file</string>
+    <string name="window_note">Folders above 256 KiB use a metadata index. Contents are not fully verified.</string>
+    <string name="folder_count">Folders %1$d · Files %2$d</string>
+    <string name="all_files">All files</string>
+    <string name="project_root">Project root</string>
+    <string name="swap_panes">Swap panes</string>
+    <string name="go_up">Parent folder</string>
 </resources>

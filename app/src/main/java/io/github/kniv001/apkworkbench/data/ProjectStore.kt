@@ -44,7 +44,7 @@ internal class ProjectStore(private val context: Context) {
             source.checkAccess()
             val name = if (source is TreeSource) source.title() else context.getString(R.string.sample_name)
             val project = prior?.copy(name = name) ?: Project(name, key)
-            val opened = ReadWorkspace.openWithPreview(project, source, cancelled = cancelled)
+            val opened = ReadWorkspace.browse(project, source, cancelled = cancelled)
             if (cancelled()) throw WorkspaceException(Problem.CANCELLED)
             val record = JSONObject().put("source", key).put("name", name)
                 .put("revision", opened.workspace.snapshot.id.revision).put("opened", System.currentTimeMillis())

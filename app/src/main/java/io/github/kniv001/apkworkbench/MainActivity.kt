@@ -23,12 +23,18 @@ import io.github.kniv001.apkworkbench.core.workspace.Limits
 import io.github.kniv001.apkworkbench.core.workspace.Problem
 import kotlinx.coroutines.delay
 import io.github.kniv001.apkworkbench.data.SAMPLE
+import io.github.kniv001.apkworkbench.features.OpenWithDialog
 import io.github.kniv001.apkworkbench.features.ProjectHome
 import io.github.kniv001.apkworkbench.features.ProjectsModel
 import io.github.kniv001.apkworkbench.features.WorkspaceScreen
 
 class MainActivity : ComponentActivity() {
     private val projects by viewModels<ProjectsModel>()
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        projects.state.value.workspace?.trim()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -79,10 +85,20 @@ private fun Workbench(model: ProjectsModel) {
             )
         } else {
             WorkspaceScreen(
-                workspace, state.page, model::select, model::close,
+                workspace, state.view, model::select, onClose = model::close,
+                onFiles = model::showFiles, onChoose = model::choose,
+                onFailure = { model.windowFailed(workspace, it) },
                 onRefresh = { model.open(workspace.project.sourceKey) },
             )
         }
+    }
+
+    state.request?.let { request ->
+        OpenWithDialog(
+            path = request.entry.ref.path,
+            onDismiss = { model.choose(null) },
+            onSelect = { viewer -> model.select(request.entry, viewer) },
+        )
     }
 
     // Avoid flashing a modal for a quick file switch.
@@ -115,6 +131,7 @@ private fun Workbench(model: ProjectsModel) {
             Problem.CANCELLED -> R.string.cancelled
             Problem.UNSAFE -> R.string.unsafe
             Problem.UNAVAILABLE -> R.string.unavailable
+            Problem.NOT_SEEKABLE -> R.string.not_seekable
             Problem.STORAGE -> R.string.storage
         }
         AlertDialog(
@@ -143,8 +160,8 @@ private fun Workbench(model: ProjectsModel) {
                     Text(
                         stringResource(
                             R.string.bounds, limits.maxEntries,
-                            limits.maxScanBytes / (1024 * 1024), limits.maxDepth,
-                        ) + "\n" + stringResource(R.string.range_limit, limits.maxReadBytes),
+                            limits.maxDepth,
+                        ) + "\n" + stringResource(R.string.window_note),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }

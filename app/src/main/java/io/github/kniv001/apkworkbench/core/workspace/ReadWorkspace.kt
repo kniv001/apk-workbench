@@ -10,7 +10,7 @@ import java.security.MessageDigest
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
 
-enum class Problem { CLOSED, REVOKED, CHANGED, LIMIT, RANGE, CANCELLED, UNSAFE, UNAVAILABLE, STORAGE }
+enum class Problem { CLOSED, REVOKED, CHANGED, LIMIT, RANGE, CANCELLED, UNSAFE, UNAVAILABLE, NOT_SEEKABLE, STORAGE }
 
 class WorkspaceException(val problem: Problem, cause: Throwable? = null) : Exception(problem.name, cause)
 
@@ -28,7 +28,13 @@ data class Limits(
 data class SnapshotId(val projectId: String, val sourceKey: String, val revision: String)
 data class ObjectRef(val snapshot: SnapshotId, val path: String)
 data class Entry(val ref: ObjectRef, val size: Long)
-data class Snapshot(val id: SnapshotId, val entries: List<Entry>, val limits: Limits)
+data class Snapshot(
+    val id: SnapshotId,
+    val entries: List<Entry>,
+    val limits: Limits,
+    val indexed: Boolean = false,
+    val directories: List<String> = emptyList(),
+)
 data class ReadSlice(val ref: ObjectRef, val offset: Long, val bytes: ByteArray, val total: Long)
 
 /**
@@ -42,6 +48,8 @@ class ReadWorkspace private constructor(
 ) : Closeable {
     private val closed = AtomicBoolean()
     private val stale = AtomicBoolean()
+    private val cache = WindowCache()
+    private var files: Map<String, Child> = emptyMap()
     private lateinit var baseline: Snapshot
     val snapshot: Snapshot get() = baseline
 
@@ -54,6 +62,33 @@ class ReadWorkspace private constructor(
             limits: Limits = Limits(),
             cancelled: () -> Boolean = { false },
         ): ReadWorkspace = initialize(project, source, limits, cancelled, byteArrayOf())
+
+        /**
+         * Only the browser may use index-only revisions. Keep the original content
+         * contract for small projects and for callers of open/openWithPreview.
+         */
+        fun browse(
+            project: Project,
+            source: ReadSource,
+            limits: Limits = Limits(),
+            cancelled: () -> Boolean = { false },
+        ): Opened {
+            if (project.sourceKey != source.key) throw WorkspaceException(Problem.CHANGED)
+            val ws = ReadWorkspace(project, source, limits)
+            val index = mutableMapOf<String, Child>()
+            val manifest = try {
+                ws.scan(cancelled, index = index)
+            } catch (_: UnknownSize) {
+                // Legacy, byte-counted fallback only. Never materialize an unbounded stream.
+                return openWithPreview(project, source, limits, cancelled)
+            }
+            if (manifest.entries.sumOf { it.size } <= minOf(256L * 1024, limits.maxScanBytes)) {
+                return openWithPreview(project, source, limits, cancelled)
+            }
+            ws.files = index
+            ws.baseline = manifest
+            return Opened(ws, null)
+        }
 
         /** Capture the first sorted file in the manifest pass, even for unordered providers. */
         fun openWithPreview(
@@ -87,6 +122,70 @@ class ReadWorkspace private constructor(
 
     override fun close() {
         closed.set(true)
+        cache.clear()
+    }
+
+    fun trim() = cache.clear()
+    fun stats() = cache.stats()
+
+    private class UnknownSize : Exception()
+
+    /** Return a private window, bounded independently of the length of the file. */
+    fun window(
+        ref: ObjectRef,
+        offset: Long,
+        length: Int,
+        direction: Int = 0,
+        cancelled: () -> Boolean = { false },
+    ): ReadSlice {
+        checkState(cancelled)
+        if (ref.snapshot != snapshot.id) throw WorkspaceException(Problem.CHANGED)
+        val entry = snapshot.entries.firstOrNull { it.ref == ref } ?: throw WorkspaceException(Problem.UNSAFE)
+        if (offset !in 0..entry.size || length < 0) throw WorkspaceException(Problem.RANGE)
+        if (length > BLOCK_BYTES) throw WorkspaceException(Problem.LIMIT)
+        val count = minOf(entry.size - offset, length.toLong()).toInt()
+        if (!snapshot.indexed) return strictSlice(entry, offset, count, cancelled)
+        try {
+            verifyIndex(cancelled)
+            val file = files.getValue(ref.path)
+            val bytes = cache.read(entry, offset, count, direction) { start, size, record ->
+                checkState(cancelled)
+                val data = ByteArray(size)
+                source.openAt(file, start).use { input ->
+                    var used = 0
+                    while (used < size) {
+                        checkState(cancelled)
+                        val n = input.read(data, used, minOf(8192, size - used))
+                        if (n <= 0) throw WorkspaceException(Problem.CHANGED)
+                        record(n)
+                        used += n
+                    }
+                }
+                checkState(cancelled)
+                data
+            }
+            verifyIndex(cancelled)
+            return ReadSlice(ref, offset, bytes, entry.size)
+        } catch (e: Exception) {
+            val problem = when (e) {
+                is SecurityException -> Problem.REVOKED
+                is UnknownSize, is FileNotFoundException, is NoSuchFileException -> Problem.CHANGED
+                is WorkspaceException -> e.problem
+                is IOException -> Problem.UNAVAILABLE
+                else -> throw e
+            }
+if (problem == Problem.CHANGED || problem == Problem.REVOKED) {
+                stale.set(true)
+                cache.clear()
+            }
+            throw WorkspaceException(problem, e)
+        }
+    }
+
+    private fun verifyIndex(cancelled: () -> Boolean) {
+        val fresh = scan(cancelled, index = mutableMapOf())
+        if (fresh.id != snapshot.id) throw WorkspaceException(Problem.CHANGED)
+        checkState(cancelled)
     }
 
     fun read(
@@ -100,7 +199,13 @@ class ReadWorkspace private constructor(
         val entry = snapshot.entries.firstOrNull { it.ref == ref } ?: throw WorkspaceException(Problem.UNSAFE)
         if (offset !in 0..entry.size || length < 0) throw WorkspaceException(Problem.RANGE)
         if (length > limits.maxReadBytes) throw WorkspaceException(Problem.LIMIT)
-        val result = ByteArray(minOf(length.toLong(), entry.size - offset).toInt())
+        if (snapshot.indexed) return window(ref, offset, length, cancelled = cancelled)
+        return strictSlice(entry, offset, minOf(length.toLong(), entry.size - offset).toInt(), cancelled)
+    }
+
+    private fun strictSlice(entry: Entry, offset: Long, length: Int, cancelled: () -> Boolean): ReadSlice {
+        val ref = entry.ref
+        val result = ByteArray(length)
         val actual = scan(cancelled, ref.path, offset, result)
         if (actual.id != snapshot.id) {
             stale.set(true)
@@ -121,10 +226,12 @@ class ReadWorkspace private constructor(
         target: String? = null,
         offset: Long = 0,
         output: ByteArray = byteArrayOf(),
+        index: MutableMap<String, Child>? = null,
     ): Snapshot {
         checkState(cancelled)
         val manifest = sortedMapOf<String, ByteArray>()
         val sizes = sortedMapOf<String, Long>()
+        val directories = mutableListOf<String>()
         val buffer = ByteArray(8192)
         var remaining = limits.maxScanBytes
 
@@ -143,7 +250,16 @@ class ReadWorkspace private constructor(
                     throw WorkspaceException(Problem.UNSAFE)
                 }
                 if (child.directory) {
+                    directories += path
                     walk(child.key, "$path/", depth + 1)
+                } else if (index != null) {
+                    val size = child.size ?: throw UnknownSize()
+                    if (size !in 0..(2L shl 30)) throw WorkspaceException(Problem.LIMIT)
+                    index[path] = child
+                    sizes[path] = size
+                    // Length-delimited identity, size and provider version. No file reads.
+                    val identity = "${child.key.length}:${child.key}:${size}:${child.version}"
+                    manifest[path] = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray())
                 } else {
                     if (child.size != null && child.size > remaining) throw WorkspaceException(Problem.LIMIT)
                     val hash = MessageDigest.getInstance("SHA-256")
@@ -192,6 +308,7 @@ class ReadWorkspace private constructor(
 
         checkState(cancelled)
         val hash = MessageDigest.getInstance("SHA-256")
+        if (index != null) hash.update("index-v1".toByteArray())
         for ((path, fingerprint) in manifest) {
             hash.update(path.toByteArray(Charsets.UTF_8))
             hash.update(0.toByte())
@@ -201,6 +318,9 @@ class ReadWorkspace private constructor(
         val revision = hash.digest().joinToString("") { "%02x".format(it) }
         val id = SnapshotId(project.id, source.key, revision)
         val entries = sizes.map { (path, size) -> Entry(ObjectRef(id, path), size) }
-        return Snapshot(id, Collections.unmodifiableList(entries), limits)
+        return Snapshot(
+            id, Collections.unmodifiableList(entries), limits, indexed = index != null,
+            directories = Collections.unmodifiableList(directories.sorted()),
+        )
     }
 }

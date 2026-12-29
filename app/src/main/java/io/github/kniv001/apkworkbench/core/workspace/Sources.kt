@@ -1,19 +1,25 @@
 package io.github.kniv001.apkworkbench.core.workspace
 
 import java.io.InputStream
+import java.io.ByteArrayInputStream
+import java.nio.channels.Channels
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
 
 /** Each child is valid during a scan. Only the adapter knows how to reopen it. */
-data class Child(val name: String, val key: String, val directory: Boolean, val size: Long? = null)
+data class Child(val name: String, val key: String, val directory: Boolean, val size: Long? = null, val version: String? = null)
 
 interface ReadSource {
     val key: String
     fun checkAccess()
     fun children(parent: String?, visit: (Child) -> Unit)
     fun stream(child: Child): InputStream
+    fun openAt(child: Child, offset: Long): InputStream {
+        if (offset == 0L) return stream(child)
+        throw WorkspaceException(Problem.NOT_SEEKABLE)
+    }
 }
 
 class MemorySource(
@@ -33,11 +39,17 @@ class MemorySource(
             val rest = path.removePrefix(prefix)
             val name = rest.substringBefore('/')
             if ('/' !in rest) {
-                visit(Child(name, path, false, bytes.size.toLong()))
+                visit(Child(name, path, false, bytes.size.toLong(), System.identityHashCode(bytes).toString()))
             } else if (folders.add(name)) {
                 visit(Child(name, prefix + name, true))
             }
         }
+    }
+
+    override fun openAt(child: Child, offset: Long): InputStream {
+        val bytes = files[child.key] ?: throw WorkspaceException(Problem.CHANGED)
+        if (offset !in 0..bytes.size.toLong()) throw WorkspaceException(Problem.CHANGED)
+        return ByteArrayInputStream(bytes, offset.toInt(), bytes.size - offset.toInt())
     }
 
     override fun stream(child: Child): InputStream =
@@ -72,8 +84,20 @@ class DirectorySource(root: Path, private val permitted: () -> Boolean = { true 
             for (path in children) {
                 val stat = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
                 if (!stat.isDirectory && !stat.isRegularFile) throw WorkspaceException(Problem.UNSAFE)
-                visit(Child(path.fileName.toString(), root.relativize(path).toString(), stat.isDirectory, stat.size()))
+                visit(Child(path.fileName.toString(), root.relativize(path).toString(), stat.isDirectory, stat.size(),
+                    "${stat.fileKey()}:${stat.lastModifiedTime()}"))
             }
+        }
+    }
+
+    override fun openAt(child: Child, offset: Long): InputStream {
+        val channel = Files.newByteChannel(resolve(child.key), NOFOLLOW_LINKS)
+        try {
+            if (channel.size() != child.size) throw WorkspaceException(Problem.CHANGED)
+            return Channels.newInputStream(channel.position(offset))
+        } catch (e: Exception) {
+            channel.close()
+            throw e
         }
     }
 
