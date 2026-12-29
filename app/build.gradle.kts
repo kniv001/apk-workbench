@@ -5,7 +5,8 @@ plugins {
 
 android {
     namespace = "io.github.kniv001.apkworkbench"
-    compileSdk = 36
+    compileSdk = libs.versions.compileSdk.get().toInt()
+    buildToolsVersion = libs.versions.buildTools.get()
 
     defaultConfig {
         applicationId = "io.github.kniv001.apkworkbench"
@@ -21,6 +22,7 @@ android {
         buildConfig = true
     }
 
+    // The Android bytecode target is independent of the JDK that runs Gradle.
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

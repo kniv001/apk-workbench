@@ -12,6 +12,8 @@ captures/
 *.keystore
 keystore.properties
 
+__pycache__/
+
 # Editor and OS state
 .idea/
 *.iml

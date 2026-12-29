@@ -1,0 +1,9 @@
+# Lowest supported stable versions, independent of the active build.
+# Add a matching floor here when opting into ndk or cmake in libs.versions.toml.
+[versions]
+jdk = "17"
+compileSdk = "36"
+buildTools = "36.0.0"
+gradle = "9.5.0"
+agp = "9.3.1"
+kotlin = "2.3.20"

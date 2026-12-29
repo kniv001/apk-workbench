@@ -20,26 +20,36 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
+      - name: Test and resolve toolchain policy
+        id: tools
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_*.py' -v
+          python3 scripts/toolchain.py --github-output "$GITHUB_OUTPUT"
+
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: ${{ steps.tools.outputs.jdk }}
       - name: Install Android SDK and command-line tools
         uses: android-actions/setup-android@v3
         with:
-          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+          packages: 'platform-tools'
+      - name: Provision requested Android components
+        run: python3 scripts/toolchain.py --install-sdk
       - uses: gradle/actions/setup-gradle@v6
         with:
           cache-provider: basic
       - name: Check and build app and instrumented tests
         run: ./gradlew --console=plain check assembleDebug assembleDebugAndroidTest
       - name: Check the packaged launcher and offline permissions
+        env:
+          BUILD_TOOLS: ${{ steps.tools.outputs.buildTools }}
         shell: bash
         run: |
           set -euo pipefail
           apk=app/build/outputs/apk/debug/app-debug.apk
           test -s app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-          tools="$ANDROID_HOME/build-tools/36.0.0"
+          tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
           "$tools/apksigner" verify "$apk"
           info=$("$tools/aapt" dump badging "$apk")
           grep -Fq "package: name='io.github.kniv001.apkworkbench'" <<<"$info"
