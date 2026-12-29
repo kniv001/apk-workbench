@@ -35,9 +35,12 @@ dependencies {
     implementation(coroutinesBom)
     implementation(composeBom)
     implementation(libs.activity.compose)
+    implementation(libs.viewmodel)
+    implementation(libs.coroutines.android)
     implementation(libs.compose.ui)
     implementation(libs.compose.material3)
 
+    testImplementation(libs.junit)
     androidTestImplementation(coroutinesBom)
     androidTestImplementation(composeBom)
     androidTestImplementation(libs.compose.test)

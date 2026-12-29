@@ -1,7 +1,49 @@
 <resources>
     <string name="app_name" translatable="false">APK Workbench</string>
-    <string name="welcome">The Android workspace for APKs.\nThis build is for startup testing only.</string>
-    <string name="build_details">Build details</string>
     <string name="build_summary">Version %1$s (%2$d)\nPackage %3$s\nAndroid API %4$d</string>
     <string name="close">Close</string>
+    <string name="build_details">Build details</string>
+    <string name="sample_name">Atlas</string>
+    <string name="intro">Open a small folder to inspect a snapshot. Your original files stay untouched.</string>
+    <string name="bounds">Entries ≤ %1$d · Size ≤ %2$d MiB · Depth ≤ %3$d</string>
+    <string name="choose_folder">Open folder</string>
+    <string name="try_sample">Open sample</string>
+    <string name="recent">Recent projects</string>
+    <string name="empty_recent">No recent projects</string>
+    <string name="forget_title">Forget project?</string>
+    <string name="forget_body">Remove the record for %1$s and release its folder access. The original files will stay in place.</string>
+    <string name="remove">Forget</string>
+    <string name="cancel">Cancel</string>
+    <string name="loading">Opening snapshot…</string>
+    <string name="close_project">Close project</string>
+    <string name="read_only">Read only</string>
+    <string name="snapshot">Snapshot %1$s</string>
+    <string name="directory">Folder</string>
+    <string name="memory">Built-in sample</string>
+    <string name="refresh">Refresh snapshot</string>
+    <string name="files">Files · %1$d</string>
+    <string name="change_note">Source changed. This view uses a new snapshot.</string>
+    <string name="empty_folder">This folder contains no files.</string>
+    <string name="preview_empty">Empty file</string>
+    <string name="preview_text">Text</string>
+    <string name="preview_hex">Hex</string>
+    <string name="read_range">%1$d–%2$d of %3$d B</string>
+    <string name="range_limit">Limit %1$d B per read</string>
+    <string name="previous">Previous</string>
+    <string name="next">Next</string>
+    <string name="back_files">Files</string>
+    <string name="problem_title">Workspace notice</string>
+    <string name="unavailable">Cannot read this folder. Check that it is available and try again.</string>
+    <string name="revoked">Folder access expired. Select the folder again to grant read access.</string>
+    <string name="changed">The source changed. This snapshot has been closed. Reopen the project to inspect a new one.</string>
+    <string name="limit">This request exceeds a workspace limit. Choose a smaller folder or a shorter range.</string>
+    <string name="cancelled">Read cancelled. The source was not modified.</string>
+    <string name="unsafe">An invalid path, duplicate name or unsupported entry was found. No file was modified.</string>
+    <string name="closed">The project is closed. Reopen it to continue.</string>
+    <string name="bad_range">The requested bytes fall outside this file.</string>
+    <string name="storage">Could not save the project record. Check available space.</string>
+    <string name="sample_readme" translatable="false"># 山海图集   /   Atlas\n\n一份可离线浏览的城市地图样本。\n\n01   config/palette.json\n       地图色板与主题色\n\n02   notes/locations.csv\n       城市与地理坐标\n\n03   tiles/preview.bin\n       分页查看二进制数据</string>
+    <string name="search">Search projects</string>
+    <string name="no_match">No matching projects</string>
+    <string name="options">Options for %1$s</string>
 </resources>

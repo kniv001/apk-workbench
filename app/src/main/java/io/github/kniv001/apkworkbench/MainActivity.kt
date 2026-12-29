@@ -3,103 +3,126 @@ package io.github.kniv001.apkworkbench
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.Image
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import io.github.kniv001.apkworkbench.core.workspace.Limits
+import io.github.kniv001.apkworkbench.core.workspace.Problem
+import kotlinx.coroutines.delay
+import io.github.kniv001.apkworkbench.data.SAMPLE
+import io.github.kniv001.apkworkbench.features.ProjectHome
+import io.github.kniv001.apkworkbench.features.ProjectsModel
+import io.github.kniv001.apkworkbench.features.WorkspaceScreen
 
 class MainActivity : ComponentActivity() {
+    private val projects by viewModels<ProjectsModel>()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             val colors = if (isSystemInDarkTheme()) {
                 darkColorScheme(
-                    primary = Color(0xFF72E3C4),
-                    onPrimary = Color(0xFF06372F),
-                    surface = Color(0xFF101C20),
-                    onSurface = Color(0xFFE3F1F0),
-                    onSurfaceVariant = Color(0xFFA5BDBE),
+                    primary = Color(0xFFF4F4F4), onPrimary = Color(0xFF151515),
+                    surface = Color(0xFF181818), onSurface = Color(0xFFF1F1F1),
+                    onSurfaceVariant = Color(0xFFADADAD), surfaceContainer = Color(0xFF242424),
+                    surfaceContainerHigh = Color(0xFF303030), outlineVariant = Color(0xFF363636),
+                    surfaceContainerLow = Color(0xFF202020),
                 )
             } else {
                 lightColorScheme(
-                    primary = Color(0xFF006B59),
-                    surface = Color(0xFFF6FAF9),
-                    onSurface = Color(0xFF102D32),
-                    onSurfaceVariant = Color(0xFF486367),
+                    primary = Color(0xFF171717), onPrimary = Color.White,
+                    surface = Color.White, onSurface = Color(0xFF171717),
+                    onSurfaceVariant = Color(0xFF686868), surfaceContainer = Color(0xFFF2F2F2),
+                    surfaceContainerHigh = Color(0xFFE9E9E9), outlineVariant = Color(0xFFE4E4E4),
+                    surfaceContainerLow = Color(0xFFFAFAFA),
                 )
             }
             MaterialTheme(colorScheme = colors) {
-                Surface(modifier = Modifier.fillMaxSize()) { WelcomeScreen() }
+                Surface(Modifier.fillMaxSize()) { Workbench(projects) }
             }
         }
     }
 }
 
 @Composable
-private fun WelcomeScreen() {
+private fun Workbench(model: ProjectsModel) {
+    val state by model.state.collectAsState()
     var showDetails by rememberSaveable { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) model.open(uri.toString(), grant = true)
+    }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .safeDrawingPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 28.dp, vertical = 36.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Image(painterResource(R.drawable.workbench), contentDescription = null)
-        Spacer(Modifier.height(24.dp))
-        Text(
-            text = stringResource(R.string.app_name),
-            style = MaterialTheme.typography.headlineLarge,
-            fontWeight = FontWeight.Bold,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(12.dp))
-        Text(
-            text = stringResource(R.string.welcome),
-            modifier = Modifier.widthIn(max = 336.dp),
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(28.dp))
-        Button(onClick = { showDetails = true }, modifier = Modifier.height(48.dp)) {
-            Text(stringResource(R.string.build_details), modifier = Modifier.padding(horizontal = 8.dp))
+    Box(Modifier.safeDrawingPadding().fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        val workspace = state.workspace
+        if (workspace == null) {
+            ProjectHome(
+                recent = state.recent,
+                onPick = { picker.launch(null) },
+                onSample = { model.open(SAMPLE) },
+                onDetails = { showDetails = true },
+                onOpen = { model.open(it.sourceKey) },
+                onForget = model::forget,
+            )
+        } else {
+            WorkspaceScreen(
+                workspace, state.page, model::select, model::close,
+                onRefresh = { model.open(workspace.project.sourceKey) },
+            )
         }
+    }
+
+    // Avoid flashing a modal for a quick file switch.
+    var showLoading by remember { mutableStateOf(false) }
+    LaunchedEffect(state.busy) {
+        if (state.busy) delay(300)
+        showLoading = state.busy
+    }
+    if (state.busy) BackHandler(onBack = model::cancel)
+    if (state.busy && showLoading) {
+        AlertDialog(
+            onDismissRequest = model::cancel,
+            text = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(16.dp))
+                    Text(stringResource(R.string.loading))
+                }
+            },
+            confirmButton = { TextButton(onClick = model::cancel) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+    state.problem?.let { problem ->
+        val message = when (problem) {
+            Problem.CLOSED -> R.string.closed
+            Problem.REVOKED -> R.string.revoked
+            Problem.CHANGED -> R.string.changed
+            Problem.LIMIT -> R.string.limit
+            Problem.RANGE -> R.string.bad_range
+            Problem.CANCELLED -> R.string.cancelled
+            Problem.UNSAFE -> R.string.unsafe
+            Problem.UNAVAILABLE -> R.string.unavailable
+            Problem.STORAGE -> R.string.storage
+        }
+        AlertDialog(
+            onDismissRequest = model::dismissProblem,
+            title = { Text(stringResource(R.string.problem_title)) },
+            text = { Text(stringResource(message)) },
+            confirmButton = { TextButton(onClick = model::dismissProblem) { Text(stringResource(R.string.close)) } },
+        )
     }
 
     if (showDetails) {
@@ -107,15 +130,24 @@ private fun WelcomeScreen() {
             onDismissRequest = { showDetails = false },
             title = { Text(stringResource(R.string.build_details)) },
             text = {
-                Text(
-                    stringResource(
-                        R.string.build_summary,
-                        BuildConfig.VERSION_NAME,
-                        BuildConfig.VERSION_CODE,
-                        BuildConfig.APPLICATION_ID,
-                        Build.VERSION.SDK_INT,
-                    ),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        stringResource(
+                            R.string.build_summary, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE,
+                            BuildConfig.APPLICATION_ID, Build.VERSION.SDK_INT,
+                        ),
+                    )
+                    HorizontalDivider()
+                    Text(stringResource(R.string.intro))
+                    val limits = Limits()
+                    Text(
+                        stringResource(
+                            R.string.bounds, limits.maxEntries,
+                            limits.maxScanBytes / (1024 * 1024), limits.maxDepth,
+                        ) + "\n" + stringResource(R.string.range_limit, limits.maxReadBytes),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             },
             confirmButton = {
                 TextButton(onClick = { showDetails = false }) {

@@ -3,6 +3,7 @@ package io.github.kniv001.apkworkbench
 import android.os.Build
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -16,7 +17,7 @@ class LaunchTest {
     val compose = createAndroidComposeRule<MainActivity>()
 
     @Test
-    fun welcomeAndBuildDetailsSurviveRecreation() {
+    fun projectsAndBuildDetailsSurviveRecreation() {
         val activity = compose.activity
         val title = activity.getString(R.string.app_name)
         val details = activity.getString(R.string.build_details)
@@ -30,7 +31,7 @@ class LaunchTest {
         )
 
         compose.onNodeWithText(title).assertIsDisplayed()
-        compose.onNodeWithText(details).performClick()
+        compose.onNodeWithContentDescription(details).performClick()
         compose.onNodeWithText(summary).assertIsDisplayed()
         compose.activityRule.scenario.recreate()
         compose.onNodeWithText(summary).assertIsDisplayed()
