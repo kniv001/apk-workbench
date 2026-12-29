@@ -1,6 +1,7 @@
 package io.github.kniv001.apkworkbench.features
 
 import io.github.kniv001.apkworkbench.ai.GoDenied
+import io.github.kniv001.apkworkbench.ai.GoRateLimited
 import io.github.kniv001.apkworkbench.ai.GoModel
 import io.github.kniv001.apkworkbench.ai.GoProvider
 import io.github.kniv001.apkworkbench.ai.ProjectIndex
@@ -141,6 +142,8 @@ internal class ChatController(
             } catch (e: CancellationException) {
                 post { finish(session, turn.id, ReplyState.CANCELLED) }
                 throw e
+            } catch (_: GoRateLimited) {
+                post { finish(session, turn.id, ReplyState.RATE_LIMITED) }
             } catch (_: GoDenied) {
                 post { finish(session, turn.id, ReplyState.BLOCKED) }
             } catch (_: Exception) {

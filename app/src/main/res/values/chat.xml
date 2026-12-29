@@ -26,9 +26,12 @@
     <string name="chat_placeholder">Write a draft…</string>
     <string name="chat_turn_off">Turn off model</string>
     <string name="chat_live">Replying</string>
-    <string name="go_settings">OpenCode Go settings</string>
+    <string name="go_settings">Settings</string>
+    <string name="go_page_title">API settings</string>
+    <string name="go_back">Back</string>
+    <string name="go_saved_status">Saved</string>
+    <string name="go_empty_key">Enter API key</string>
     <string name="go_key">API key</string>
-    <string name="go_saved">API key · Saved</string>
     <string name="go_replace">Enter a new key to replace</string>
     <string name="go_save">Save</string>
     <string name="go_clear">Remove key</string>
@@ -40,4 +43,7 @@
     <string name="go_note">Only your message is sent</string>
     <string name="go_blocked">Check model access and limits</string>
     <string name="go_failed">Reply failed or interrupted</string>
+    <string name="go_search">Search models</string>
+    <string name="go_no_match">No matching models</string>
+    <string name="go_rate_limited">Request limited (429). Try again later.</string>
 </resources>

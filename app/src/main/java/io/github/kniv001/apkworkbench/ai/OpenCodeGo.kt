@@ -22,6 +22,7 @@ internal enum class GoEndpoint(val url: String) {
 }
 
 internal class GoDenied : IOException()
+internal class GoRateLimited : IOException()
 internal class GoUnavailable : IOException()
 
 /** No configurable host, redirection, retry, balance endpoint or alternate provider. */
@@ -51,7 +52,8 @@ internal object GoHttps : GoTransport {
             }
             when (conn.responseCode) {
                 200 -> Unit
-                400, 401, 402, 403, 429 -> throw GoDenied()
+                429 -> throw GoRateLimited()
+                400, 401, 402, 403 -> throw GoDenied()
                 else -> throw GoUnavailable()
             }
             return object : java.io.FilterInputStream(conn.inputStream) {

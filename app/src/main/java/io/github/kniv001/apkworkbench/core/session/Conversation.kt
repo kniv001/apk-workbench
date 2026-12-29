@@ -5,7 +5,7 @@ import java.util.UUID
 internal const val MAX_INPUT = 4000
 internal const val HISTORY_PAGE = 40
 
-internal enum class ReplyState { STREAMING, COMPLETE, CANCELLED, INTERRUPTED, FAILED, BLOCKED, PROVIDER_FAILED }
+internal enum class ReplyState { STREAMING, COMPLETE, CANCELLED, INTERRUPTED, FAILED, BLOCKED, RATE_LIMITED, PROVIDER_FAILED }
 
 internal data class Turn(
     val prompt: String,

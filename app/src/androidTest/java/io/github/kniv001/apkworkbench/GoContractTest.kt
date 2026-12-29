@@ -44,6 +44,7 @@ class GoContractTest {
         var models = catalog
         var usage = ok
         var response = events
+        var rateLimited = false
         val sessions = mutableListOf<String>()
         val bodies = mutableListOf<String>()
         val calls = mutableListOf<GoEndpoint>()
@@ -56,6 +57,7 @@ class GoContractTest {
                 GoEndpoint.CHAT -> {
                     sessions += requireNotNull(session)
                     bodies += requireNotNull(body)
+                    if (rateLimited) throw GoRateLimited()
                     response
                 }
             }
@@ -192,6 +194,10 @@ class GoContractTest {
             app.send(id, "blocked", go)
             waitFor { it.turns.lastOrNull()?.status == ReplyState.BLOCKED }
             fake.models = catalog
+            fake.rateLimited = true
+            app.send(id, "limited", go)
+            waitFor { it.turns.lastOrNull()?.status == ReplyState.RATE_LIMITED }
+            fake.rateLimited = false
             fake.response = events.substringBefore("data: [DONE]")
             app.send(id, "partial", go)
             waitFor { it.turns.lastOrNull()?.status == ReplyState.PROVIDER_FAILED }
@@ -199,10 +205,11 @@ class GoContractTest {
             waitFor { it.selected != id }
             app.select(project.id, id)
             val history = waitFor { it.selected == id }.turns
-            assertEquals(3, history.size)
+            assertEquals(4, history.size)
+            assertEquals(ReplyState.RATE_LIMITED, history[2].status)
             assertTrue(history.all { it.goModel == "fixture" })
             assertEquals("第一步，检查文件。", history.last().answer)
-            assertEquals(2, fake.bodies.size)
+            assertEquals(3, fake.bodies.size)
         } finally {
             app.close()
             workspace.close()

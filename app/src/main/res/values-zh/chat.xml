@@ -26,9 +26,12 @@
     <string name="chat_placeholder">记录想法…</string>
     <string name="chat_turn_off">关闭模型</string>
     <string name="chat_live">回复中</string>
-    <string name="go_settings">OpenCode Go 设置</string>
+    <string name="go_settings">设置</string>
+    <string name="go_page_title">API 设置</string>
+    <string name="go_back">返回</string>
+    <string name="go_saved_status">已保存</string>
+    <string name="go_empty_key">输入 API 密钥</string>
     <string name="go_key">API 密钥</string>
-    <string name="go_saved">API 密钥 · 已保存</string>
     <string name="go_replace">输入新密钥替换</string>
     <string name="go_save">保存</string>
     <string name="go_clear">移除密钥</string>
@@ -40,4 +43,7 @@
     <string name="go_note">仅发送输入的消息</string>
     <string name="go_blocked">模型不可用，请检查权限或额度</string>
     <string name="go_failed">回复失败或中断</string>
+    <string name="go_search">搜索模型</string>
+    <string name="go_no_match">没有匹配的模型</string>
+    <string name="go_rate_limited">请求受限（429），请稍后再试</string>
 </resources>

@@ -74,6 +74,7 @@ private fun TurnView(turn: Turn, stale: Boolean) {
             ReplyState.CANCELLED -> R.string.chat_cancelled
             ReplyState.FAILED -> R.string.chat_failed
             ReplyState.INTERRUPTED -> R.string.chat_interrupted
+            ReplyState.RATE_LIMITED -> R.string.go_rate_limited
             ReplyState.BLOCKED -> R.string.go_blocked
             ReplyState.PROVIDER_FAILED -> R.string.go_failed
             ReplyState.COMPLETE -> null

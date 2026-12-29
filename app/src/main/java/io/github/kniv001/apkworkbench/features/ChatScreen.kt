@@ -33,6 +33,16 @@ internal fun ChatScreen(
     val book = state.conversation?.takeIf { it.project == project.id }
     var history by rememberSaveable { mutableStateOf(false) }
     val positions = rememberSaveableStateHolder()
+    var settings by rememberSaveable(project.id) { mutableStateOf(false) }
+    var modelMenu by remember(book?.selected) { mutableStateOf(false) }
+    if (settings && chat.provider != null && book != null) {
+        ApiSettingsScreen(
+            provider = chat.provider,
+            onBack = { settings = false },
+            onSaved = { settings = false; modelMenu = true },
+        )
+        return
+    }
     BackHandler(onBack = onClose)
     Column(Modifier.fillMaxSize().testTag("chat")) {
         Row(
@@ -73,7 +83,9 @@ internal fun ChatScreen(
                     }
                 }
             }
-            Composer(book, chat, remote)
+            Composer(book, chat, remote) {
+                ModelPicker(book, chat, remote, modelMenu, { modelMenu = it }, { settings = true })
+            }
         }
     }
     if (history && book != null) {
@@ -125,7 +137,9 @@ private fun StartChat(enabled: Boolean, suggest: Boolean, remote: GoModel?, send
 }
 
 @Composable
-private fun Composer(book: Conversation, chat: ChatController, remote: GoModel?) {
+private fun Composer(
+    book: Conversation, chat: ChatController, remote: GoModel?, picker: @Composable () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     val session = book.selected
     val last = book.turns.lastOrNull()
@@ -161,7 +175,7 @@ private fun Composer(book: Conversation, chat: ChatController, remote: GoModel?)
                     color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
                 )
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) { ModelPicker(book, chat, remote) }
+                    Box(Modifier.weight(1f)) { picker() }
                     val running = last?.status == ReplyState.STREAMING
                     FilledIconButton(
                         onClick = {
