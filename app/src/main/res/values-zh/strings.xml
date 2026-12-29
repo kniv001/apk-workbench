@@ -1,0 +1,6 @@
+<resources>
+    <string name="welcome">在手机上查看和维护 APK\n当前版本仅用于验证安装与启动</string>
+    <string name="build_details">查看版本信息</string>
+    <string name="build_summary">版本 %1$s (%2$d)\n包名 %3$s\n系统 API %4$d</string>
+    <string name="close">关闭</string>
+</resources>

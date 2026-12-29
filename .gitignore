@@ -1,0 +1,19 @@
+# Generated Android / Gradle state
+.gradle/
+.kotlin/
+**/build/
+local.properties
+.cxx/
+.externalNativeBuild/
+captures/
+*.apk
+*.aab
+*.jks
+*.keystore
+keystore.properties
+
+# Editor and OS state
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
