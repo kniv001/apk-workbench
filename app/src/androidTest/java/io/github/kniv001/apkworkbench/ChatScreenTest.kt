@@ -5,7 +5,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.github.kniv001.apkworkbench.ai.GoEndpoint
+import io.github.kniv001.apkworkbench.ai.GoTransport
 import io.github.kniv001.apkworkbench.ai.ReplyModel
+import io.github.kniv001.apkworkbench.features.GoDialog
 import io.github.kniv001.apkworkbench.core.project.Project
 import io.github.kniv001.apkworkbench.core.workspace.MemorySource
 import io.github.kniv001.apkworkbench.core.workspace.ReadWorkspace
@@ -29,6 +32,44 @@ class ChatScreenTest {
     private fun tap(tag: String) {
         await(hasTestTag(tag))
         compose.onNodeWithTag(tag).performClick()
+    }
+
+    @Test fun trainingConsentIsBoundToOneVisibleQuestion() {
+        val question = androidx.compose.runtime.mutableStateOf("probe")
+        val fake = GoTransport { endpoint, key, _, _ ->
+            check(endpoint == GoEndpoint.MODELS && key == null)
+            """{"data":[{"id":"fixture","type":"chat","go":{"training":true},
+                "cost":{"text":{"input":{"price":0},"output":{"price":0}}},
+                "api":{"chat-completions":{"base_url":"https://opencode.ai/inference/go/openai/v1"}}}]}"""
+                .byteInputStream()
+        }
+        val sent = mutableListOf<String>()
+        compose.runOnUiThread {
+            compose.activity.setContent {
+                MaterialTheme {
+                    GoDialog(question.value, dismiss = {}, transport = fake) { sent.add(it.name) }
+                }
+            }
+        }
+        await(hasTestTag("goConsent"))
+        val consent = compose.onNodeWithTag("goConsent")
+        val send = compose.onNodeWithTag("goSend")
+        val field = compose.onNodeWithTag("goKey")
+        consent.assertIsOff()
+        field.performTextInput("test-only")
+        send.assertIsNotEnabled()
+        consent.performClick()
+        send.assertIsEnabled()
+        compose.runOnIdle { question.value = "different probe" }
+        consent.assertIsOff()
+        send.assertIsNotEnabled()
+        consent.performClick()
+        send.assertIsNotEnabled()
+        field.performTextInput("test-only")
+        send.assertIsEnabled().performClick()
+        consent.assertIsOff()
+        send.assertIsNotEnabled()
+        compose.runOnIdle { check(sent == listOf("fixture")) }
     }
 
     @Test fun composeSendStopSwitchAndRestoreDraft() {

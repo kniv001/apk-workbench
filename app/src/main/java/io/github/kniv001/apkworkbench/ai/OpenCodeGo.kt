@@ -80,6 +80,8 @@ private fun InputStream.limited(): BufferedReader {
     return bounded.bufferedReader(Charsets.UTF_8)
 }
 
+internal data class GoModel(val name: String, val training: Boolean, val limitedRegions: Boolean = false)
+
 internal object GoCatalog {
     private fun isZero(value: Any?): Boolean = value is Number && value.toDouble() == 0.0
 
@@ -94,25 +96,32 @@ internal object GoCatalog {
             }
         }
         val endpoint = row.optJSONObject("api")?.optJSONObject("chat-completions")
-        return row.optString("type") == "chat" && row.optJSONObject("go")?.opt("training") == false &&
+        return row.optString("type") == "chat" &&
             endpoint?.optString("base_url") == BASE
     }
 
-    fun candidates(transport: GoTransport, key: String? = null): List<String> {
+    fun candidates(transport: GoTransport, key: String? = null): List<GoModel> {
         val catalog = transport.open(GoEndpoint.MODELS, key, null, null).limited().use { JSONObject(it.readText()) }
         val rows = catalog.getJSONArray("data")
         val validId = Regex("[A-Za-z0-9._-]{1,100}")
+        val seen = mutableSetOf<String>()
         return buildList {
             for (i in 0 until rows.length()) {
                 val row = rows.getJSONObject(i)
-                val id = row.optString("id")
-                if (validId.matches(id) && free(row)) add(id)
+                val id = row.opt("id") as? String ?: continue
+                if (!seen.add(id)) throw GoDenied()
+                if (!validId.matches(id) || !free(row)) continue
+                val policy = row.optJSONObject("go") ?: continue
+                val training = policy.opt("training") as? Boolean ?: continue
+                add(GoModel(id, training, policy.optBoolean("limited_regions")))
             }
-        }.distinct().sorted()
+        }.sortedWith(compareBy(GoModel::training, GoModel::limitedRegions, GoModel::name))
     }
 
-    fun check(transport: GoTransport, key: String, name: String) {
-        if (name !in candidates(transport, key)) throw GoDenied()
+    fun check(transport: GoTransport, key: String, selected: GoModel, allowTraining: Boolean = false) {
+        if (selected.training && !allowTraining) throw GoDenied()
+        // Consent is bound to the exact policy shown in the confirmation dialog.
+        if (selected !in candidates(transport, key)) throw GoDenied()
         val usage = transport.open(GoEndpoint.USAGE, key, null, null).limited()
             .use { JSONObject(it.readText()).getJSONObject("usage") }
         if (listOf("rolling", "weekly", "monthly").any { usage.optJSONObject(it)?.optString("status") != "ok" }) {
@@ -123,13 +132,16 @@ internal object GoCatalog {
 
 /** One explicit question only. Project metadata, file data, tools and history never enter the payload. */
 internal class GoReply(
-    val name: String,
+    private val selected: GoModel,
     private val key: String,
     private val transport: GoTransport = GoHttps,
+    private val allowTraining: Boolean = false,
 ) {
+    val name get() = selected.name
+
     fun stream(prompt: String, project: String, session: Long): Flow<String> = flow {
         require(key.length in 8..512 && key.all { it.code in 33..126 })
-        GoCatalog.check(transport, key, name)
+        GoCatalog.check(transport, key, selected, allowTraining)
         currentCoroutineContext().ensureActive()
         val conversation = UUID.nameUUIDFromBytes("apk-workbench/$project/$session".toByteArray()).toString()
         val payload = JSONObject().put("model", name).put("stream", true).put("max_tokens", 512)

@@ -29,7 +29,9 @@
     <string name="go_test">Test OpenCode Go</string>
     <string name="go_title">OpenCode Go · Free only</string>
     <string name="go_check">Checking pricing and training policy…</string>
-    <string name="go_none">No eligible Go model. Both input and output must be free and training must be explicitly off. No message was sent.</string>
+    <string name="go_none">No eligible zero-cost Go model. No message was sent.</string>
+    <string name="go_training">The provider may train on this question and reply. Do not send sensitive information.</string>
+    <string name="go_consent">Allow training for this request only</string>
     <string name="go_catalog_error">Could not read the Go catalog. No message was sent.</string>
     <string name="go_details">Sends only this message, without chat history or project files. The key is used once. Verify that Use balance is off in your subscription.</string>
     <string name="go_empty">Enter a test question in the chat first.</string>

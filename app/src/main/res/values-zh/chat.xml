@@ -29,7 +29,9 @@
     <string name="go_test">测试 OpenCode Go</string>
     <string name="go_title">OpenCode Go · 仅免费</string>
     <string name="go_check">正在检查价格和训练授权…</string>
-    <string name="go_none">当前没有符合条件的 Go 模型。仅允许输入和输出免费，且明确不使用请求数据训练的模型。未发送消息。</string>
+    <string name="go_none">未找到符合条件的零价 Go 模型。未发送消息。</string>
+    <string name="go_training">提供方可使用本次问题和回复训练模型。请勿发送敏感信息。</string>
+    <string name="go_consent">仅允许本次用于训练</string>
     <string name="go_catalog_error">无法读取 Go 模型目录，未发送消息。</string>
     <string name="go_details">只发送本次输入的文字，不附带历史或工程文件。密钥仅本次使用。请确认订阅中的余额回退已关闭。</string>
     <string name="go_empty">请先在会话输入框中填写测试问题。</string>

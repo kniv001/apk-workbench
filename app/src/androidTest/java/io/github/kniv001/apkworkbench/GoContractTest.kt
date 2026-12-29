@@ -20,6 +20,8 @@ import java.io.InputStream
 /** Uses the real parser and session controller with a synthetic transport. No credentials or network. */
 @RunWith(AndroidJUnit4::class)
 class GoContractTest {
+    private val regular = GoModel("fixture", training = false)
+    private val contributor = GoModel("fixture", training = true)
     private val catalog = """{"data":[{"type":"chat","id":"fixture",
         "cost":{"text":{"input":{"price":0,"cache":{"read":0}},"output":{"price":0}}},
         "api":{"chat-completions":{"base_url":"https://opencode.ai/inference/go/openai/v1"}},
@@ -61,9 +63,10 @@ class GoContractTest {
         }
     }
 
-    @Test fun rejectTrainingAnyPriceMissingFieldsOtherRoutesAndLimitedPlansBeforePosting() {
+    @Test fun rejectAnyPriceMissingFieldsOtherRoutesAndLimitedPlansBeforePosting() {
         val cases = listOf(
-            catalog.replace("false", "true"),
+            catalog.replace("false", "\"true\""),
+            catalog.replace("false", "null"),
             catalog.replace("training", "unknown"),
             catalog.replaceFirst("price\":0", "price\":1"),
             catalog.replace("output\":{\"price\":0", "output\":{\"price\":9"),
@@ -75,17 +78,47 @@ class GoContractTest {
         for (bad in cases) {
             val fake = Fixture().apply { models = bad }
             assertTrue(GoCatalog.candidates(fake).isEmpty())
-            assertThrows(GoDenied::class.java) { GoCatalog.check(fake, "test-only", "fixture") }
+            assertThrows(GoDenied::class.java) { GoCatalog.check(fake, "test-only", regular) }
             assertEquals(listOf(GoEndpoint.MODELS, GoEndpoint.MODELS), fake.calls)
         }
         val limited = Fixture().apply { usage = ok.replaceFirst("ok", "rate-limited") }
-        assertThrows(GoDenied::class.java) { GoCatalog.check(limited, "test-only", "fixture") }
+        assertThrows(GoDenied::class.java) { GoCatalog.check(limited, "test-only", regular) }
         assertEquals(listOf(GoEndpoint.MODELS, GoEndpoint.USAGE), limited.calls)
+    }
+
+    @Test fun preferNonTrainingThenUnrestrictedAndRejectPolicyChanges() {
+        val training = catalog.replace("false", "true")
+        val other = training.replace("fixture", "a").replace("\"training\":true", "\"training\":true,\"limited_regions\":true")
+        val rows = listOf(other, training, catalog.replace("fixture", "z"))
+            .joinToString(",") { it.substringAfter("[").substringBeforeLast("]") }
+        val fake = Fixture().apply { models = """{"data":[$rows]}""" }
+        assertEquals(listOf("z", "fixture", "a"), GoCatalog.candidates(fake).map { it.name })
+        assertThrows(GoDenied::class.java) { GoCatalog.check(fake, "test-only", regular) }
+        fake.models = catalog
+        assertThrows(GoDenied::class.java) { GoCatalog.check(fake, "test-only", contributor, true) }
+        fake.models = training.replaceFirst("price\":0", "price\":1")
+        assertThrows(GoDenied::class.java) { GoCatalog.check(fake, "test-only", contributor, true) }
+        assertTrue(fake.calls.all { it == GoEndpoint.MODELS })
+    }
+
+    @Test fun trainingRequiresConsentForEachQuestion() {
+        val fake = Fixture().apply { models = catalog.replace("false", "true") }
+        fun ask(allow: Boolean) = runBlocking {
+            GoReply(contributor, "test-only", fake, allowTraining = allow).stream("OK", "p", 1).toList()
+        }
+        assertThrows(GoDenied::class.java) { ask(false) }
+        assertTrue(fake.calls.isEmpty())
+        assertEquals(listOf("第一步", "，检查文件。"), ask(true))
+        assertEquals(listOf(GoEndpoint.MODELS, GoEndpoint.USAGE, GoEndpoint.CHAT), fake.calls)
+        assertThrows(GoDenied::class.java) { ask(false) }
+        fake.usage = ok.replaceFirst("ok", "limited")
+        assertThrows(GoDenied::class.java) { ask(true) }
+        assertEquals(1, fake.bodies.size)
     }
 
     @Test fun parseChunksAndIsolateConversationHeaders() = runBlocking {
         val transport = Fixture()
-        val model = GoReply("fixture", "test-only", transport)
+        val model = GoReply(regular, "test-only", transport)
         val result = model.stream("Plan", "a", 1).toList()
         assertEquals(listOf("第一步", "，检查文件。"), result)
         model.stream("More", "a", 1).toList()
@@ -106,7 +139,7 @@ class GoContractTest {
             "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{}]}}]}\ndata: [DONE]",
             "data: {\"error\":{\"message\":\"failed\"}}", "data: " + " ".repeat(2097152))) {
             val transport = Fixture().apply { response = bad }
-            val model = GoReply("fixture", "test-only", transport)
+            val model = GoReply(regular, "test-only", transport)
             assertThrows(java.io.IOException::class.java) { runBlocking { model.stream("probe", "p", 1).toList() } }
             assertEquals(1, transport.bodies.size)
         }
@@ -118,7 +151,7 @@ class GoContractTest {
         val project = Project("secret-name", "demo")
         val workspace = ReadWorkspace.open(project, MemorySource("demo", mapOf("hidden.txt" to byteArrayOf(1))))
         val fake = Fixture()
-        val go = GoReply("fixture", "test-only", fake)
+        val go = GoReply(regular, "test-only", fake)
         suspend fun waitFor(match: (Conversation) -> Boolean) = withTimeout(5000) {
             app.state.mapNotNull { it.conversation }.first(match)
         }
