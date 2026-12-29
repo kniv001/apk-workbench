@@ -1,6 +1,5 @@
 <resources>
     <string name="chat_back">返回会话</string>
-    <string name="chat_files">浏览文件</string>
     <string name="chat_sessions">会话记录</string>
     <string name="chat_new">新会话</string>
     <string name="chat_untitled">未命名会话</string>

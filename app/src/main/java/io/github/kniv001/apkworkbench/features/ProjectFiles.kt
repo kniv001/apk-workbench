@@ -44,6 +44,7 @@ private fun String.leaf() = substringAfterLast('/')
 @Composable
 internal fun ProjectFiles(
     workspace: ReadWorkspace,
+    snapshot: Snapshot,
     selectedFile: String?,
     onClose: () -> Unit,
     onRefresh: () -> Unit,
@@ -51,7 +52,6 @@ internal fun ProjectFiles(
     onOpenWith: (Entry) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val snapshot = workspace.snapshot
     val project = workspace.project
     val revision = snapshot.id.revision
     val paths = listOf(rememberSaveable { mutableStateOf("") }, rememberSaveable { mutableStateOf(ALL) })
@@ -59,13 +59,13 @@ internal fun ProjectFiles(
     var swapped by rememberSaveable { mutableStateOf(false) }
     val current = paths[active].value
     val listing = remember(snapshot, current) { Listing(snapshot, current) }
-    val all = stringResource(R.string.all_files)
+    val all = stringResource(if (snapshot === workspace.snapshot) R.string.all_files else R.string.group_files)
     fun up() { paths[active].value = current.parent() }
     BackHandler(enabled = current.isNotEmpty()) { up() }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onClose) {
-                Icon(painterResource(R.drawable.ic_back), stringResource(R.string.chat_back))
+                Icon(painterResource(R.drawable.ic_back), stringResource(R.string.structure_back))
             }
             Column(Modifier.weight(1f)) {
                 val title = when (current) {
@@ -98,7 +98,7 @@ internal fun ProjectFiles(
                     BrowserPane(
                         modifier = Modifier.weight(1f), id = id, active = active == id,
                         path = path, listing = remember(snapshot, path) { Listing(snapshot, path) },
-                        selectedFile = selectedFile, activate = { active = id },
+                        allLabel = all, selectedFile = selectedFile, activate = { active = id },
                         navigate = { active = id; paths[id].value = it },
                         onSelect = { active = id; onSelect(it) }, onOpenWith = { active = id; onOpenWith(it) },
                     )
@@ -117,7 +117,7 @@ internal fun ProjectFiles(
             IconButton(onClick = { paths[active].value = if (current == ALL) "" else ALL }) {
                 val flat = current == ALL
                 Icon(painterResource(if (flat) R.drawable.ic_folder else R.drawable.ic_list),
-                    stringResource(if (flat) R.string.project_root else R.string.all_files), Modifier.size(21.dp))
+                    if (flat) stringResource(R.string.project_root) else all, Modifier.size(21.dp))
             }
             IconButton(onClick = { swapped = !swapped }, modifier = Modifier.testTag("swapPanes")) {
                 Icon(painterResource(R.drawable.ic_swap), stringResource(R.string.swap_panes), Modifier.size(21.dp))
@@ -131,7 +131,7 @@ internal fun ProjectFiles(
 
 @Composable
 private fun BrowserPane(
-    modifier: Modifier, id: Int, active: Boolean, path: String, listing: Listing, selectedFile: String?,
+    modifier: Modifier, id: Int, active: Boolean, path: String, listing: Listing, allLabel: String, selectedFile: String?,
     activate: () -> Unit, navigate: (String) -> Unit, onSelect: (Entry) -> Unit, onOpenWith: (Entry) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -155,7 +155,7 @@ private fun BrowserPane(
             val tone = if (active) selectionColor() else colors.onSurfaceVariant
             Icon(painterResource(if (all) R.drawable.ic_list else R.drawable.ic_folder), null, Modifier.size(16.dp), tone)
             Text(
-                if (all) stringResource(R.string.all_files) else "./$path",
+                if (all) allLabel else "./$path",
                 color = tone, style = MaterialTheme.typography.labelLarge,
                 maxLines = 1, overflow = TextOverflow.StartEllipsis,
             )

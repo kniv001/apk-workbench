@@ -1,6 +1,7 @@
 package io.github.kniv001.apkworkbench.ai
 
 import io.github.kniv001.apkworkbench.core.project.Project
+import io.github.kniv001.apkworkbench.core.objects.ProjectIndex
 import io.github.kniv001.apkworkbench.core.workspace.*
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking

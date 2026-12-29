@@ -1,0 +1,34 @@
+<resources>
+    <string name="structure">Project structure</string>
+    <string name="structure_back">Back to structure</string>
+    <string name="structure_question">Show project structure</string>
+    <string name="area_ui">Interface</string>
+    <string name="area_assets">Assets</string>
+    <string name="area_config">Configuration</string>
+    <string name="area_code">Code and components</string>
+    <string name="area_data">Data</string>
+    <string name="area_docs">Documents</string>
+    <string name="area_other">Unclassified</string>
+    <string name="cite">Attach</string>
+    <string name="cite_chat">Attach to chat</string>
+    <string name="cite_limit">Limit reached</string>
+    <string name="cite_remove">Remove reference</string>
+    <string name="cite_stale">Outdated</string>
+    <string name="cite_view">Locate in structure</string>
+    <string name="cite_outdated">Remove outdated references to continue</string>
+    <string name="cite_unverified">Source changed or unavailable. Reopen the project.</string>
+    <string name="cite_sources">Sources</string>
+    <string name="cite_remote">Switch to the offline model or remove references</string>
+    <string name="related_files">Related files</string>
+    <string name="view_entry">Open file</string>
+    <plurals name="object_summary">
+        <item quantity="one">%1$d file · %2$d B</item>
+        <item quantity="other">%1$d files · %2$d B</item>
+    </plurals>
+    <string name="source_version">Source %1$s · Revision %2$s</string>
+    <string name="back_scope">Related files</string>
+    <string name="tree_hint">Grouped by name and path. Contents unparsed.</string>
+    <string name="index_metadata">Directory index · Contents not verified</string>
+    <string name="group_files">Group files</string>
+    <string name="full_project">Show entire project</string>
+</resources>

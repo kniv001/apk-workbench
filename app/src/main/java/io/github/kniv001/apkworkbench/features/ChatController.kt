@@ -4,7 +4,8 @@ import io.github.kniv001.apkworkbench.ai.GoDenied
 import io.github.kniv001.apkworkbench.ai.GoRateLimited
 import io.github.kniv001.apkworkbench.ai.GoModel
 import io.github.kniv001.apkworkbench.ai.GoProvider
-import io.github.kniv001.apkworkbench.ai.ProjectIndex
+import io.github.kniv001.apkworkbench.core.objects.*
+import io.github.kniv001.apkworkbench.core.workspace.WorkspaceException
 import io.github.kniv001.apkworkbench.ai.ReplyModel
 import io.github.kniv001.apkworkbench.core.session.*
 import io.github.kniv001.apkworkbench.core.workspace.ReadWorkspace
@@ -109,6 +110,18 @@ internal class ChatController(
         current.value = current.value.copy(conversation = view.copy(draft = text))
     }
 
+    fun reference(session: Long, ref: IndexRef, remove: Boolean = false) = post {
+        val view = book ?: return@post
+        val snapshot = workspace?.snapshot ?: return@post
+        if (session != view.selected) return@post
+        val refs = if (remove) view.references - ref else {
+            if (view.references.size >= MAX_LINKS || !ProjectIndex(snapshot).accepts(ref)) return@post
+            (view.references + ref).distinct()
+        }
+        store.saveReferences(session, refs)
+        current.value = current.value.copy(conversation = view.copy(references = refs))
+    }
+
     fun send(session: Long, prompt: String, go: GoModel? = null) = post {
         val source = workspace ?: return@post
         val view = book ?: return@post
@@ -116,18 +129,23 @@ internal class ChatController(
             prompt.isBlank() || prompt.length > MAX_INPUT
         ) return@post
         if (go != provider?.options?.value?.choices?.get(view.project)) return@post
-        val turn = Turn(prompt, source.snapshot.id.revision, goModel = go?.name)
+        if (view.references.isNotEmpty()) {
+            if (go != null || !view.references.all(ProjectIndex(source.snapshot)::accepts)) return@post
+        }
+        val turn = Turn(prompt, source.snapshot.id.revision, goModel = go?.name, references = view.references)
         store.begin(session, turn)
         // Read and collect on one IO coroutine. A truncated stream must not drop
         // already parsed text from an asynchronous producer buffer.
         val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             try {
+                val index = ProjectIndex(source.snapshot, turn.references)
+                val needsSnapshot = go == null
+                if (needsSnapshot) source.verifySnapshot { !isActive }
                 val response = if (go != null) {
                     val reply = provider?.reply(view.project, go) ?: throw GoDenied()
                     reply.stream(prompt, view.project, session)
                 } else {
-                    source.verifySnapshot { !isActive }
-                    model.stream(prompt, ProjectIndex(source.snapshot))
+                    model.stream(prompt, index)
                 }
                 ensureActive()
                 response.collect { delta ->
@@ -136,12 +154,20 @@ internal class ChatController(
                         if (streams[session]?.turn?.id == turn.id) receive(session, delta)
                     }
                 }
-                if (go == null) source.verifySnapshot { !isActive }
+                if (needsSnapshot) source.verifySnapshot { !isActive }
                 ensureActive()
-                post { finish(session, turn.id, ReplyState.COMPLETE) }
+                post {
+                    val live = streams[session]
+                    if (live?.turn?.id == turn.id && go == null) {
+                        live.turn = live.turn.copy(evidence = index.evidence.filterNot { it in turn.references })
+                    }
+                    finish(session, turn.id, ReplyState.COMPLETE)
+                }
             } catch (e: CancellationException) {
                 post { finish(session, turn.id, ReplyState.CANCELLED) }
                 throw e
+            } catch (_: WorkspaceException) {
+                post { finish(session, turn.id, ReplyState.STALE) }
             } catch (_: GoRateLimited) {
                 post { finish(session, turn.id, ReplyState.RATE_LIMITED) }
             } catch (_: GoDenied) {

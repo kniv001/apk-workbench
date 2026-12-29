@@ -33,7 +33,12 @@ import io.github.kniv001.apkworkbench.core.workspace.Snapshot
 @Composable
 internal fun WorkspaceScreen(
     workspace: ReadWorkspace,
+    snapshot: Snapshot,
     view: FileView?,
+    filterKey: String?,
+    canCite: (Entry) -> Boolean,
+    onCite: (Entry) -> Unit,
+    onLocate: (Entry) -> Unit,
     onSelect: (Entry, Viewer?) -> Unit,
     onFailure: (Problem) -> Unit,
     onClose: () -> Unit,
@@ -41,8 +46,7 @@ internal fun WorkspaceScreen(
     onFiles: () -> Unit,
     onChoose: (OpenRequest) -> Unit,
 ) {
-    val selected = view?.entry
-    val snapshot = workspace.snapshot
+    val selected = view?.entry?.takeIf { it in snapshot.entries }
     val project = workspace.project
     val colors = MaterialTheme.colorScheme
     val revision = snapshot.id.revision
@@ -59,13 +63,13 @@ internal fun WorkspaceScreen(
         var comparing by rememberSaveable(selected?.ref, view?.viewer) { mutableStateOf(false) }
         var showFiles by rememberSaveable(selected?.ref, view?.viewer) { mutableStateOf(false) }
         // The phone file list belongs to the workspace, not the selected file.
-        var quickOpen by rememberSaveable(snapshot.id) { mutableStateOf(false) }
+        var quickOpen by rememberSaveable(snapshot.id, filterKey) { mutableStateOf(false) }
         val quickScroll = rememberLazyListState()
         val fileScroll = rememberLazyListState()
         val views = key(snapshot.id) { rememberSaveableStateHolder() }
         val openFile: (Entry) -> Unit = { onSelect(it, null) }
         val showOpenWith: (Entry) -> Unit = { onChoose(OpenRequest(it)) }
-        val showingFile = !wide && view?.inDetail == true
+        val showingFile = !wide && selected != null && view.inDetail
         val collapsed = wide && comparing && !showFiles
         val panelWidth by animateDpAsState(if (collapsed) 56.dp else sidebarWidth, label = "Files")
         val setComparison: (Boolean) -> Unit = {
@@ -83,8 +87,9 @@ internal fun WorkspaceScreen(
         BackHandler(onBack = back)
         Row(Modifier.fillMaxSize()) {
             if (!wide && !showingFile) {
-                views.SaveableStateProvider("/browser") {
-                    ProjectFiles(workspace, selected?.ref?.path, onClose, onRefresh, openFile, showOpenWith)
+                // Filters have independent directory histories. A file keeps its position across them.
+                views.SaveableStateProvider("/browser:$filterKey") {
+                    ProjectFiles(workspace, snapshot, selected?.ref?.path, onClose, onRefresh, openFile, showOpenWith)
                 }
             } else if (wide) {
                 val split = selected != null
@@ -95,7 +100,7 @@ internal fun WorkspaceScreen(
                     Column(width.fillMaxHeight().padding(horizontal = 10.dp)) {
                         Row(Modifier.heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = back) {
-                                val label = if (comparing) R.string.close_compare else R.string.chat_back
+                                val label = if (comparing) R.string.close_compare else R.string.structure_back
                                 Icon(painterResource(R.drawable.ic_back), stringResource(label))
                             }
                             Text(
@@ -146,6 +151,7 @@ internal fun WorkspaceScreen(
                 views.SaveableStateProvider(selected.ref.path) {
                     FilePreview(
                         workspace, selected, view.viewer, stride, comparing, setComparison,
+                        canCite = canCite(selected), onCite = { onCite(selected) }, onLocate = { onLocate(selected) },
                         onBack = if (wide) null else back,
                         onFailure = onFailure,
                         onOpenWith = { showOpenWith(selected) },

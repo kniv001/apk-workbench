@@ -40,6 +40,8 @@ class WorkspaceTest {
     fun twoPanesKeepIndependentDirectoriesWhenSwappedRecreatedAndReturningFromDetail() {
         val app = compose.activity.application
         compose.onNodeWithText(app.getString(R.string.try_sample)).performClick()
+        await(hasTestTag("browseStructure"))
+        compose.onNodeWithTag("browseStructure").performClick()
         await(hasTestTag("browseFiles"))
         compose.onNodeWithTag("browseFiles").performClick()
         await(hasTestTag("snapshot"))
@@ -81,6 +83,8 @@ class WorkspaceTest {
     fun longPressTargetsTheRequestedFileWithoutSwitchingUntilConfirmed() {
         val app = compose.activity.application
         compose.onNodeWithText(app.getString(R.string.try_sample)).performClick()
+        await(hasTestTag("browseStructure"))
+        compose.onNodeWithTag("browseStructure").performClick()
         await(hasTestTag("browseFiles"))
         compose.onNodeWithTag("browseFiles").performClick()
         await(hasTestTag("snapshot"))
@@ -113,12 +117,15 @@ class WorkspaceTest {
         val close = app.getString(R.string.close_project)
         fun closeProject() {
             if (present(hasContentDescription(files))) compose.onNodeWithContentDescription(files).performClick()
+            compose.onNodeWithContentDescription(app.getString(R.string.structure_back)).performClick()
             compose.onNodeWithContentDescription(app.getString(R.string.chat_back)).performClick()
             await(hasContentDescription(close))
             compose.onNodeWithContentDescription(close).performClick()
         }
 
         compose.onNodeWithText(app.getString(R.string.try_sample)).performClick()
+        await(hasTestTag("browseStructure"))
+        compose.onNodeWithTag("browseStructure").performClick()
         await(hasTestTag("browseFiles"))
         compose.onNodeWithTag("browseFiles").performClick()
         await(hasTestTag("snapshot"))
@@ -147,6 +154,8 @@ class WorkspaceTest {
 
         compose.onNodeWithTag("search").performTextInput(sample)
         compose.onNode(hasText(sample) and hasClickAction() and !hasSetTextAction()).performScrollTo().performClick()
+        await(hasTestTag("browseStructure"))
+        compose.onNodeWithTag("browseStructure").performClick()
         await(hasTestTag("browseFiles"))
         compose.onNodeWithTag("browseFiles").performClick()
         await(hasTestTag("snapshot"))
@@ -158,6 +167,8 @@ class WorkspaceTest {
     fun textTapsNeverOpenHexAndOnlyExplicitChoiceChangesTheViewer() {
         val app = compose.activity.application
         compose.onNodeWithText(app.getString(R.string.try_sample)).performClick()
+        await(hasTestTag("browseStructure"))
+        compose.onNodeWithTag("browseStructure").performClick()
         await(hasTestTag("browseFiles"))
         compose.onNodeWithTag("browseFiles").performClick()
         await(hasTestTag("snapshot"))
@@ -194,6 +205,8 @@ class WorkspaceTest {
     fun unknownTypeAsksEachTimeAndCancelKeepsThePreviousFile() {
         val app = compose.activity.application
         compose.onNodeWithText(app.getString(R.string.try_sample)).performClick()
+        await(hasTestTag("browseStructure"))
+        compose.onNodeWithTag("browseStructure").performClick()
         await(hasTestTag("browseFiles"))
         compose.onNodeWithTag("browseFiles").performClick()
         await(hasTestTag("snapshot"))
@@ -236,6 +249,8 @@ class WorkspaceTest {
     fun compareIsBidirectionalAndRetainsTheScrollAnchor() {
         val app = compose.activity.application
         compose.onNodeWithText(app.getString(R.string.try_sample)).performClick()
+        await(hasTestTag("browseStructure"))
+        compose.onNodeWithTag("browseStructure").performClick()
         await(hasTestTag("browseFiles"))
         compose.onNodeWithTag("browseFiles").performClick()
         await(hasTestTag("snapshot"))

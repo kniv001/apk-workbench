@@ -27,6 +27,7 @@ internal fun FileMenuAnchor(
     onOpenWith: () -> Unit,
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
+    onLocate: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     var expanded by remember(path) { mutableStateOf(false) }
@@ -70,6 +71,12 @@ internal fun FileMenuAnchor(
                     onOpenWith()
                 },
                 modifier = Modifier.testTag("menuOpenWith"),
+            )
+            if (onLocate != null) DropdownMenuItem(
+                text = { Text(stringResource(R.string.cite_view)) },
+                leadingIcon = { Icon(painterResource(R.drawable.ic_layers), null, Modifier.size(20.dp)) },
+                onClick = { expanded = false; onLocate() },
+                modifier = Modifier.testTag("locateFile"),
             )
         }
     }

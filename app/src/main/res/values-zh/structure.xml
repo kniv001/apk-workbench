@@ -1,0 +1,33 @@
+<resources>
+    <string name="structure">项目结构</string>
+    <string name="structure_back">返回项目结构</string>
+    <string name="structure_question">查看项目结构</string>
+    <string name="area_ui">界面</string>
+    <string name="area_assets">资源</string>
+    <string name="area_config">配置</string>
+    <string name="area_code">代码与组件</string>
+    <string name="area_data">数据</string>
+    <string name="area_docs">文档</string>
+    <string name="area_other">未分类</string>
+    <string name="cite">引用</string>
+    <string name="cite_chat">引用到会话</string>
+    <string name="cite_limit">已达上限</string>
+    <string name="cite_remove">移除引用</string>
+    <string name="cite_stale">旧版本</string>
+    <string name="cite_view">在结构中查看</string>
+    <string name="cite_outdated">引用已失效，请移除后重新选择</string>
+    <string name="cite_unverified">来源发生变化或无法访问，请重新打开工程</string>
+    <string name="cite_sources">来源</string>
+    <string name="cite_remote">请切换到离线模型，或移除引用</string>
+    <string name="related_files">相关文件</string>
+    <string name="view_entry">查看文件</string>
+    <plurals name="object_summary">
+        <item quantity="other">%1$d 个文件 · %2$d B</item>
+    </plurals>
+    <string name="source_version">来源 %1$s · 版本 %2$s</string>
+    <string name="back_scope">返回相关文件</string>
+    <string name="tree_hint">按文件名和路径归类，未解析内容</string>
+    <string name="index_metadata">按目录索引分组 · 内容未完整校验</string>
+    <string name="group_files">本组文件</string>
+    <string name="full_project">显示全工程</string>
+</resources>

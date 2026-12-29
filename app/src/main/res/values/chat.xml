@@ -1,6 +1,5 @@
 <resources>
     <string name="chat_back">Back to chat</string>
-    <string name="chat_files">Browse files</string>
     <string name="chat_sessions">Conversations</string>
     <string name="chat_new">New chat</string>
     <string name="chat_untitled">Untitled chat</string>

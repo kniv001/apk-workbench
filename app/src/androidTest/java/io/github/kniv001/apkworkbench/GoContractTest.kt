@@ -185,6 +185,14 @@ class GoContractTest {
         try {
             app.attach(workspace)
             val id = waitFor { true }.selected
+            val ref = io.github.kniv001.apkworkbench.core.objects.ProjectIndex(workspace.snapshot).file("hidden.txt")
+            app.reference(id, ref)
+            waitFor { it.references == listOf(ref) }
+            app.send(id, "with reference", go)
+            app.draft(id, "kept")
+            assertTrue(waitFor { it.draft == "kept" }.turns.isEmpty())
+            assertTrue(fake.bodies.isEmpty())
+            app.reference(id, ref, remove = true)
             app.send(id, "probe", go)
             val full = waitFor { it.turns.lastOrNull()?.status == ReplyState.COMPLETE }
             assertEquals("第一步，检查文件。", full.turns.single().answer)

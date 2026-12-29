@@ -15,7 +15,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.platform.testTag
+import io.github.kniv001.apkworkbench.core.objects.*
 import io.github.kniv001.apkworkbench.features.ChatScreen
+import io.github.kniv001.apkworkbench.features.StructureScreen
+import io.github.kniv001.apkworkbench.features.label
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -86,21 +90,72 @@ private fun Workbench(model: ProjectsModel) {
                 onForget = model::forget,
             )
         } else {
-            key(workspace.project.id) {
-                var files by rememberSaveable { mutableStateOf(false) }
+            key(workspace.snapshot.id) {
+                val index = remember { ProjectIndex(workspace.snapshot) }
+                val chat by model.chat.state.collectAsState()
+                val book = chat.conversation?.takeIf { it.project == workspace.project.id }
                 val pages = rememberSaveableStateHolder()
-                if (files) {
-                    pages.SaveableStateProvider("files") {
-                        WorkspaceScreen(
-                            workspace, state.view, model::select, onClose = { files = false },
-                            onFiles = model::showFiles, onChoose = model::choose,
-                            onFailure = { model.windowFailed(workspace, it) },
-                            onRefresh = { model.open(workspace.project.sourceKey) },
-                        )
+                var page by rememberSaveable { mutableStateOf("chat") }
+                var reveal by rememberSaveable { mutableStateOf<String?>(null) }
+                var scope by rememberSaveable { mutableStateOf<Area?>(null) }
+                var showAll by rememberSaveable { mutableStateOf(false) }
+                val area = if (showAll) null else scope
+                fun locate(ref: IndexRef) {
+                    if (index.accepts(ref)) {
+                        reveal = ref.key
+                        page = "tree"
                     }
-                } else {
-                    pages.SaveableStateProvider("chat") {
-                        ChatScreen(workspace, model.chat, onClose = model::close, onFiles = { files = true })
+                }
+                fun canCite(ref: IndexRef) = book != null && index.accepts(ref) &&
+                    (ref in book.references || book.references.size < MAX_LINKS)
+                fun cite(ref: IndexRef) {
+                    if (book != null && canCite(ref)) {
+                        model.chat.reference(book.selected, ref)
+                        page = "chat"
+                    }
+                }
+                pages.SaveableStateProvider(page) {
+                    when (page) {
+                        "tree" -> StructureScreen(
+                            index, reveal, onRevealed = { reveal = null }, onBack = { page = "chat" },
+                            onFiles = { group, entry ->
+                                scope = group
+                                showAll = false
+                                model.showFiles()
+                                page = "files"
+                                if (entry != null) model.select(entry, null)
+                            },
+                            canCite = ::canCite, onReference = ::cite,
+                        )
+                        "files" -> Column(Modifier.fillMaxSize()) {
+                            val listing = remember(area) { index.listing(area) }
+                            val group = scope
+                            if (group != null && state.view?.inDetail != true) {
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    Text(area?.label() ?: stringResource(R.string.all_files),
+                                        Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                                    TextButton(onClick = { showAll = !showAll },
+                                        modifier = Modifier.testTag("switchScope")) {
+                                        Text(stringResource(if (showAll) R.string.back_scope else R.string.full_project))
+                                    }
+                                }
+                            }
+                            Box(Modifier.weight(1f)) {
+                                WorkspaceScreen(
+                                    workspace, listing, state.view, area?.name,
+                                    canCite = { canCite(index.file(it.ref.path)) },
+                                    onCite = { cite(index.file(it.ref.path)) },
+                                    onLocate = { locate(index.file(it.ref.path)) },
+                                    onSelect = model::select, onClose = { page = "tree" },
+                                    onFiles = model::showFiles, onChoose = model::choose,
+                                    onFailure = { model.windowFailed(workspace, it) },
+                                    onRefresh = { model.open(workspace.project.sourceKey) },
+                                )
+                            }
+                        }
+                        else -> ChatScreen(workspace, model.chat, onClose = model::close,
+                            onStructure = { page = "tree" }, index = index, onLocate = ::locate)
                     }
                 }
             }

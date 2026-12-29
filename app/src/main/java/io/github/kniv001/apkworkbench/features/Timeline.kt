@@ -18,10 +18,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.kniv001.apkworkbench.R
+import io.github.kniv001.apkworkbench.core.objects.*
 import io.github.kniv001.apkworkbench.core.session.*
 
 @Composable
-internal fun Timeline(book: Conversation, revision: String, older: () -> Unit) {
+internal fun Timeline(book: Conversation, revision: String, index: ProjectIndex, onLocate: (IndexRef) -> Unit, older: () -> Unit) {
     val scroll = rememberLazyListState()
     val latest = book.turns.last()
     // Only a newly accepted prompt moves the reader. Never wrestle with scrolling during a stream.
@@ -34,7 +35,7 @@ internal fun Timeline(book: Conversation, revision: String, older: () -> Unit) {
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
     ) {
         items(book.turns.asReversed(), key = { it.id }) { turn ->
-            TurnView(turn, turn.revision != revision)
+            TurnView(turn, turn.revision != revision, index, onLocate)
         }
         if (book.hasOlder) item(key = "older") {
             TextButton(onClick = older) { Text(stringResource(R.string.chat_earlier)) }
@@ -43,7 +44,7 @@ internal fun Timeline(book: Conversation, revision: String, older: () -> Unit) {
 }
 
 @Composable
-private fun TurnView(turn: Turn, stale: Boolean) {
+private fun TurnView(turn: Turn, stale: Boolean, index: ProjectIndex, onLocate: (IndexRef) -> Unit) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().padding(bottom = 26.dp).testTag("turn")) {
         Surface(
@@ -54,6 +55,7 @@ private fun TurnView(turn: Turn, stale: Boolean) {
                 Text(turn.prompt, Modifier.padding(horizontal = 16.dp, vertical = 10.dp).testTag("prompt"))
             }
         }
+        Box(Modifier.align(Alignment.End)) { ReferenceStrip(turn.references, index, "sent", onLocate) }
         Spacer(Modifier.height(18.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(painterResource(R.drawable.ic_terminal), null, Modifier.size(17.dp), colors.onSurfaceVariant)
@@ -69,7 +71,9 @@ private fun TurnView(turn: Turn, stale: Boolean) {
             Spacer(Modifier.height(8.dp))
             SelectionContainer { Text(turn.answer, Modifier.testTag("answer"), style = MaterialTheme.typography.bodyLarge) }
         }
+        ReferenceStrip(turn.evidence, index, "source", onLocate)
         val label = when (turn.status) {
+            ReplyState.STALE -> R.string.cite_unverified
             ReplyState.STREAMING -> R.string.chat_answering
             ReplyState.CANCELLED -> R.string.chat_cancelled
             ReplyState.FAILED -> R.string.chat_failed

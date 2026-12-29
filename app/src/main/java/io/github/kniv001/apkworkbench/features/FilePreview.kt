@@ -36,6 +36,9 @@ internal fun FilePreview(
     stride: Int,
     comparing: Boolean,
     setComparison: (Boolean) -> Unit,
+    canCite: Boolean,
+    onCite: () -> Unit,
+    onLocate: () -> Unit,
     onBack: (() -> Unit)?,
     onFailure: (Problem) -> Unit,
     onOpenWith: () -> Unit,
@@ -98,7 +101,7 @@ internal fun FilePreview(
                 }
             }
             FileMenuAnchor(
-                path = entry.ref.path, onOpenWith = onOpenWith,
+                path = entry.ref.path, onOpenWith = onOpenWith, onLocate = onLocate,
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("fileTitle"),
             ) {
                 Column(
@@ -117,6 +120,9 @@ internal fun FilePreview(
                         )
                     }
                 }
+            }
+            TextButton(onClick = onCite, enabled = canCite, modifier = Modifier.testTag("citeFile")) {
+                Text(stringResource(if (canCite) R.string.cite else R.string.cite_limit))
             }
             if (!phone && asHex && entry.size > 0L) {
                 TextButton(onClick = {

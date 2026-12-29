@@ -20,12 +20,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.kniv001.apkworkbench.ai.GoModel
 import io.github.kniv001.apkworkbench.R
+import io.github.kniv001.apkworkbench.core.objects.*
 import io.github.kniv001.apkworkbench.core.session.*
 import io.github.kniv001.apkworkbench.core.workspace.ReadWorkspace
 
 @Composable
 internal fun ChatScreen(
-    workspace: ReadWorkspace, chat: ChatController, onClose: () -> Unit, onFiles: () -> Unit,
+    workspace: ReadWorkspace, chat: ChatController, onClose: () -> Unit, onStructure: () -> Unit,
+    index: ProjectIndex = remember(workspace) { ProjectIndex(workspace.snapshot) }, onLocate: (IndexRef) -> Unit = {},
 ) {
     val state by chat.state.collectAsState()
     val project = workspace.project
@@ -60,8 +62,8 @@ internal fun ChatScreen(
             IconButton(onClick = { history = true }, enabled = book != null, modifier = Modifier.testTag("sessions")) {
                 Icon(painterResource(R.drawable.ic_history), stringResource(R.string.chat_sessions), Modifier.size(22.dp))
             }
-            IconButton(onClick = onFiles, modifier = Modifier.testTag("browseFiles")) {
-                Icon(painterResource(R.drawable.ic_folder), stringResource(R.string.chat_files), Modifier.size(22.dp))
+            IconButton(onClick = onStructure, modifier = Modifier.testTag("browseStructure")) {
+                Icon(painterResource(R.drawable.ic_layers), stringResource(R.string.structure), Modifier.size(22.dp))
             }
         }
         if (state.storageFailed) {
@@ -76,14 +78,14 @@ internal fun ChatScreen(
                 positions.SaveableStateProvider(book.selected) {
                     key(book.selected) {
                         if (book.turns.isEmpty()) {
-                            StartChat(book.enabled, book.draft.isBlank(), remote) { chat.send(book.selected, it, remote) }
+                            StartChat(book.enabled, book.draft.isBlank() && book.references.isEmpty(), remote) { chat.send(book.selected, it, remote) }
                         } else {
-                            Timeline(book, workspace.snapshot.id.revision) { chat.older(book.selected) }
+                            Timeline(book, workspace.snapshot.id.revision, index, onLocate) { chat.older(book.selected) }
                         }
                     }
                 }
             }
-            Composer(book, chat, remote) {
+            Composer(book, chat, remote, index, onLocate) {
                 ModelPicker(book, chat, remote, modelMenu, { modelMenu = it }, { settings = true })
             }
         }
@@ -120,7 +122,7 @@ private fun StartChat(enabled: Boolean, suggest: Boolean, remote: GoModel?, send
         )
         if (enabled && suggest && remote == null) {
             Spacer(Modifier.height(24.dp))
-            for (id in listOf(R.string.chat_list, R.string.chat_largest)) {
+            for (id in listOf(R.string.structure_question, R.string.chat_list, R.string.chat_largest)) {
                 val prompt = stringResource(id)
                 Row(
                     Modifier.widthIn(max = 320.dp).fillMaxWidth().clickable { send(prompt) }
@@ -130,7 +132,7 @@ private fun StartChat(enabled: Boolean, suggest: Boolean, remote: GoModel?, send
                     Text(prompt, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
                     Icon(painterResource(R.drawable.ic_diagonal), null, Modifier.size(18.dp), colors.onSurfaceVariant)
                 }
-                if (id == R.string.chat_list) HorizontalDivider(Modifier.widthIn(max = 320.dp))
+                if (id != R.string.chat_largest) HorizontalDivider(Modifier.widthIn(max = 320.dp))
             }
         }
     }
@@ -138,7 +140,8 @@ private fun StartChat(enabled: Boolean, suggest: Boolean, remote: GoModel?, send
 
 @Composable
 private fun Composer(
-    book: Conversation, chat: ChatController, remote: GoModel?, picker: @Composable () -> Unit,
+    book: Conversation, chat: ChatController, remote: GoModel?,
+    index: ProjectIndex, onLocate: (IndexRef) -> Unit, picker: @Composable () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val session = book.selected
@@ -150,6 +153,14 @@ private fun Composer(
             shape = RoundedCornerShape(26.dp), color = colors.surfaceContainerHigh,
         ) {
             Column(Modifier.padding(start = 8.dp, top = 10.dp, end = 8.dp, bottom = 5.dp)) {
+                ReferenceStrip(book.references, index, "draft", onLocate) { chat.reference(session, it, remove = true) }
+                val warning = when {
+                    !book.references.all(index::accepts) -> R.string.cite_outdated
+                    book.references.isNotEmpty() && remote != null -> R.string.cite_remote
+                    else -> null
+                }
+                if (warning != null) Text(stringResource(warning), Modifier.padding(horizontal = 10.dp),
+                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 BasicTextField(
                     value = input, onValueChange = {
                         if (it.length <= MAX_INPUT) {
@@ -182,7 +193,7 @@ private fun Composer(
                             if (running) chat.stop(session, last.id)
                             else chat.send(session, input, remote)
                         },
-                        enabled = running || (input.isNotBlank() && book.enabled),
+                        enabled = running || (warning == null && input.isNotBlank() && book.enabled),
                         modifier = Modifier.testTag(if (running) "stop" else "send"),
                     ) {
                         if (running) {

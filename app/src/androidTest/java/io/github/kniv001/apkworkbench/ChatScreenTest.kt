@@ -155,7 +155,7 @@ class ChatScreenTest {
             tap("disableModel")
             await(hasText(app.getString(R.string.chat_off)))
             compose.onNodeWithTag("send").assertIsNotEnabled()
-            compose.onNodeWithTag("browseFiles").assertIsEnabled()
+            compose.onNodeWithTag("browseStructure").assertIsEnabled()
             tap("model")
             tap("enableModel")
             await(hasTestTag("send") and isEnabled())

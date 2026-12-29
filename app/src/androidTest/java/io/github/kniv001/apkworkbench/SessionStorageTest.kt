@@ -3,6 +3,7 @@ package io.github.kniv001.apkworkbench
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.kniv001.apkworkbench.ai.ReplyModel
+import io.github.kniv001.apkworkbench.core.objects.*
 import io.github.kniv001.apkworkbench.core.project.Project
 import io.github.kniv001.apkworkbench.core.session.*
 import io.github.kniv001.apkworkbench.core.workspace.MemorySource
@@ -57,6 +58,92 @@ class SessionStorageTest {
             }
         } finally {
             context.deleteDatabase(name)
+        }
+    }
+
+    @Test fun v2UpgradeKeepsHistoryAndBindsReferencesToTheOriginalSession() {
+        val name = "test-${UUID.randomUUID()}.db"
+        val area = IndexRef("a", "fingerprint", "revision", Area.CONFIG)
+        val source = area.copy(path = "config/设置.json")
+        try {
+            context.openOrCreateDatabase(name, 0, null).use { old ->
+                old.execSQL("""CREATE TABLE settings(
+                    project TEXT PRIMARY KEY, selected INTEGER, enabled INTEGER NOT NULL DEFAULT 1)""")
+                old.execSQL("""CREATE TABLE sessions(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project TEXT NOT NULL REFERENCES settings(project) ON DELETE CASCADE,
+                    title TEXT NOT NULL DEFAULT '', draft TEXT NOT NULL DEFAULT '')""")
+                old.execSQL("CREATE INDEX project_sessions ON sessions(project, id)")
+                old.execSQL("""CREATE TABLE turns(
+                    seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL,
+                    session INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                    prompt TEXT NOT NULL, revision TEXT NOT NULL, answer TEXT NOT NULL, status TEXT NOT NULL, go_model TEXT)""")
+                old.execSQL("CREATE INDEX session_turns ON turns(session, seq)")
+                old.execSQL("INSERT INTO settings VALUES('a',1,1)")
+                old.execSQL("INSERT INTO sessions VALUES(1,'a','old','kept')")
+                old.execSQL("INSERT INTO turns VALUES(1,'old',1,'first','v1','yes','COMPLETE','fixture')")
+                old.version = 2
+            }
+            SessionDatabase(context, name).use { db ->
+                val previous = db.load("a")
+                assertEquals("kept", previous.draft)
+                assertEquals("fixture", previous.turns.single().goModel)
+                assertTrue(previous.references.isEmpty())
+                db.saveReferences(1, listOf(area))
+                val turn = Turn("list", area.revision, references = db.load("a").references)
+                db.begin(1, turn)
+                assertTrue(db.load("a").references.isEmpty())
+                assertTrue(db.checkpoint(1, turn.copy(status = ReplyState.COMPLETE, evidence = listOf(source))))
+                db.saveReferences(1, listOf(source))
+                db.select("a", null)
+                assertTrue(db.load("a").references.isEmpty())
+            }
+            SessionDatabase(context, name).use { db ->
+                db.select("a", 1)
+                val restored = db.load("a")
+                assertEquals(listOf(source), restored.references)
+                assertEquals(listOf(area), restored.turns.last().references)
+                assertEquals(listOf(source), restored.turns.last().evidence)
+            }
+        } finally {
+            context.deleteDatabase(name)
+        }
+    }
+
+    @Test fun staleReferenceCannotBeSilentlyReboundOrSent() = runBlocking {
+        val project = Project("Example", "fixture")
+        val files = mutableMapOf("same.txt" to byteArrayOf(1))
+        fun open() = ReadWorkspace.open(project, MemorySource("fixture", files))
+        val first = open()
+        val link = ProjectIndex(first.snapshot).file("same.txt")
+        first.close()
+        files["same.txt"] = byteArrayOf(2)
+        val next = open()
+        val db = SessionDatabase(context, null)
+        db.recover(project.id)
+        val id = db.load(project.id).selected
+        db.saveReferences(id, listOf(link))
+        val controller = ChatController(db, ReplyModel { _, _ -> error("Unexpected call") })
+        suspend fun waitFor(match: (Conversation) -> Boolean) = withTimeout(5000) {
+            controller.state.mapNotNull { it.conversation }.first(match)
+        }
+        try {
+            controller.attach(next)
+            assertEquals(listOf(link), waitFor { true }.references)
+            controller.send(id, "largest")
+            controller.draft(id, "unchanged")
+            assertTrue(waitFor { it.draft == "unchanged" }.turns.isEmpty())
+            controller.reference(id, link, remove = true)
+            waitFor { it.references.isEmpty() }
+            controller.reference(id, ProjectIndex(next.snapshot).file("same.txt"))
+            waitFor { it.references.isNotEmpty() }
+            files["same.txt"] = byteArrayOf(3)
+            controller.send(id, "list")
+            val stale = waitFor { it.turns.lastOrNull()?.status == ReplyState.STALE }
+            assertTrue(stale.turns.single().evidence.isEmpty())
+        } finally {
+            controller.close()
+            next.close()
         }
     }
 
