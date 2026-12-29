@@ -40,6 +40,8 @@ class WorkspaceTest {
     fun twoPanesKeepIndependentDirectoriesWhenSwappedRecreatedAndReturningFromDetail() {
         val app = compose.activity.application
         compose.onNodeWithText(app.getString(R.string.try_sample)).performClick()
+        await(hasTestTag("browseFiles"))
+        compose.onNodeWithTag("browseFiles").performClick()
         await(hasTestTag("snapshot"))
         if (!present(hasTestTag("pane:0"))) return // Wide screens keep the file/preview split.
         compose.onNodeWithTag("pane:0").assertTextEquals("./")
@@ -79,6 +81,8 @@ class WorkspaceTest {
     fun longPressTargetsTheRequestedFileWithoutSwitchingUntilConfirmed() {
         val app = compose.activity.application
         compose.onNodeWithText(app.getString(R.string.try_sample)).performClick()
+        await(hasTestTag("browseFiles"))
+        compose.onNodeWithTag("browseFiles").performClick()
         await(hasTestTag("snapshot"))
         compose.onNodeWithTag("entry:config/palette.json").performScrollTo()
         openWithFromMenu("entry:config/palette.json")
@@ -109,10 +113,14 @@ class WorkspaceTest {
         val close = app.getString(R.string.close_project)
         fun closeProject() {
             if (present(hasContentDescription(files))) compose.onNodeWithContentDescription(files).performClick()
+            compose.onNodeWithContentDescription(app.getString(R.string.chat_back)).performClick()
+            await(hasContentDescription(close))
             compose.onNodeWithContentDescription(close).performClick()
         }
 
         compose.onNodeWithText(app.getString(R.string.try_sample)).performClick()
+        await(hasTestTag("browseFiles"))
+        compose.onNodeWithTag("browseFiles").performClick()
         await(hasTestTag("snapshot"))
         val revision = compose.onNodeWithTag("snapshot").fetchSemanticsNode()
             .config[androidx.compose.ui.semantics.SemanticsProperties.Text].single().text
@@ -139,6 +147,8 @@ class WorkspaceTest {
 
         compose.onNodeWithTag("search").performTextInput(sample)
         compose.onNode(hasText(sample) and hasClickAction() and !hasSetTextAction()).performScrollTo().performClick()
+        await(hasTestTag("browseFiles"))
+        compose.onNodeWithTag("browseFiles").performClick()
         await(hasTestTag("snapshot"))
         compose.onNodeWithTag("snapshot").assertTextEquals(revision)
         closeProject()
@@ -148,6 +158,8 @@ class WorkspaceTest {
     fun textTapsNeverOpenHexAndOnlyExplicitChoiceChangesTheViewer() {
         val app = compose.activity.application
         compose.onNodeWithText(app.getString(R.string.try_sample)).performClick()
+        await(hasTestTag("browseFiles"))
+        compose.onNodeWithTag("browseFiles").performClick()
         await(hasTestTag("snapshot"))
         compose.onNodeWithTag("entry:config/palette.json").performScrollTo().performClick()
         await(hasText("ocean", substring = true))
@@ -164,7 +176,7 @@ class WorkspaceTest {
             compose.onNodeWithTag("quickFiles").assertDoesNotExist()
         }
         openWithFromMenu("fileTitle")
-compose.onNodeWithTag("viewer:HEX").performClick()
+        compose.onNodeWithTag("viewer:HEX").performClick()
         await(hasTestTag("hexRow:0"))
         if (present(hasTestTag("toggleFiles"))) {
             compose.onNodeWithTag("chars:0", useUnmergedTree = true).performTouchInput {
@@ -182,6 +194,8 @@ compose.onNodeWithTag("viewer:HEX").performClick()
     fun unknownTypeAsksEachTimeAndCancelKeepsThePreviousFile() {
         val app = compose.activity.application
         compose.onNodeWithText(app.getString(R.string.try_sample)).performClick()
+        await(hasTestTag("browseFiles"))
+        compose.onNodeWithTag("browseFiles").performClick()
         await(hasTestTag("snapshot"))
         compose.onNodeWithTag("entry:tiles/preview.bin").performScrollTo().performClick()
         await(hasTestTag("openWithDialog"))
@@ -222,6 +236,8 @@ compose.onNodeWithTag("viewer:HEX").performClick()
     fun compareIsBidirectionalAndRetainsTheScrollAnchor() {
         val app = compose.activity.application
         compose.onNodeWithText(app.getString(R.string.try_sample)).performClick()
+        await(hasTestTag("browseFiles"))
+        compose.onNodeWithTag("browseFiles").performClick()
         await(hasTestTag("snapshot"))
         compose.onNodeWithTag("entry:tiles/preview.bin").performScrollTo().performClick()
         await(hasTestTag("openWithDialog"))

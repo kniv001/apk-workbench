@@ -1,0 +1,188 @@
+package io.github.kniv001.apkworkbench.features
+
+import io.github.kniv001.apkworkbench.ai.GoDenied
+import io.github.kniv001.apkworkbench.ai.GoReply
+import io.github.kniv001.apkworkbench.ai.ProjectIndex
+import io.github.kniv001.apkworkbench.ai.ReplyModel
+import io.github.kniv001.apkworkbench.core.session.*
+import io.github.kniv001.apkworkbench.core.workspace.ReadWorkspace
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+internal data class ChatState(
+    val conversation: Conversation? = null,
+    val storageFailed: Boolean = false,
+    val running: Set<Long> = emptySet(),
+)
+
+/**
+ * All mutations, including database checkpoints, run in order on one IO lane.
+ * Streams can run independently. A delivery must match both session and turn.
+ */
+internal class ChatController(
+    private val store: SessionStore,
+    private val model: ReplyModel,
+) : AutoCloseable {
+    private val lane = Dispatchers.IO.limitedParallelism(1)
+    private val scope = CoroutineScope(SupervisorJob() + lane)
+    private val current = MutableStateFlow(ChatState())
+    val state = current.asStateFlow()
+    private var workspace: ReadWorkspace? = null
+    private var limit = HISTORY_PAGE
+    private class Running(var turn: Turn, val job: Job, var parts: Int = 0)
+    private val streams = mutableMapOf<Long, Running>()
+    private val book get() = current.value.conversation
+
+    private fun post(change: () -> Unit) {
+        scope.launch {
+            try {
+                change()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                storageFailure()
+            }
+        }
+    }
+
+    private fun storageFailure() {
+        streams.values.forEach { it.job.cancel() }
+        streams.clear()
+        current.value = ChatState(storageFailed = true)
+    }
+
+    private fun reload() {
+        val project = workspace?.project?.id ?: return
+        val loaded = store.load(project, limit)
+        val live = streams[loaded.selected]?.turn
+        val display = if (live == null) loaded else loaded.copy(turns = loaded.turns.map { if (it.id == live.id) live else it })
+        current.value = ChatState(display, running = streams.keys.toSet())
+    }
+
+    fun attach(next: ReadWorkspace?) = post {
+        stopAll()
+        current.value = ChatState()
+        workspace = next
+        limit = HISTORY_PAGE
+        if (next != null) {
+            store.recover(next.project.id)
+            reload()
+        }
+    }
+
+    suspend fun forget(project: String) = withContext(lane) {
+        check(project != workspace?.project?.id)
+        store.forget(project)
+    }
+
+    fun select(project: String, session: Long?) = post {
+        if (book?.project != project) return@post
+        store.select(project, session)
+        limit = HISTORY_PAGE
+        reload()
+    }
+
+    fun older(session: Long) = post {
+        if (book?.selected == session && book?.hasOlder == true) {
+            limit += HISTORY_PAGE
+            reload()
+        }
+    }
+
+    fun enable(project: String, enabled: Boolean) = post {
+        if (book?.project != project) return@post
+        if (!enabled) stopAll()
+        store.enable(project, enabled)
+        reload()
+    }
+
+    fun draft(session: Long, text: String) = post {
+        val view = book ?: return@post
+        if (view.selected != session || text.length > MAX_INPUT) return@post
+        store.saveInput(session, text)
+        current.value = current.value.copy(conversation = view.copy(draft = text))
+    }
+
+    fun send(session: Long, prompt: String, go: GoReply? = null) = post {
+        val source = workspace ?: return@post
+        val view = book ?: return@post
+        if (view.selected != session || !view.enabled || session in streams ||
+            prompt.isBlank() || prompt.length > MAX_INPUT
+        ) return@post
+        val turn = Turn(prompt, source.snapshot.id.revision, goModel = go?.name)
+        store.begin(session, turn)
+        // Read and collect on one IO coroutine. A truncated stream must not drop
+        // already parsed text from an asynchronous producer buffer.
+        val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            try {
+                val response = if (go != null) {
+                    go.stream(prompt, view.project, session)
+                } else {
+                    source.verifySnapshot { !isActive }
+                    model.stream(prompt, ProjectIndex(source.snapshot))
+                }
+                ensureActive()
+                response.collect { delta ->
+                    ensureActive()
+                    withContext(lane) {
+                        if (streams[session]?.turn?.id == turn.id) receive(session, delta)
+                    }
+                }
+                if (go == null) source.verifySnapshot { !isActive }
+                ensureActive()
+                post { finish(session, turn.id, ReplyState.COMPLETE) }
+            } catch (e: CancellationException) {
+                post { finish(session, turn.id, ReplyState.CANCELLED) }
+                throw e
+            } catch (_: GoDenied) {
+                post { finish(session, turn.id, ReplyState.BLOCKED) }
+            } catch (_: Exception) {
+                post { finish(session, turn.id, if (go == null) ReplyState.FAILED else ReplyState.PROVIDER_FAILED) }
+            }
+        }
+        streams[session] = Running(turn, job)
+        reload()
+        job.start()
+    }
+
+    private fun receive(session: Long, delta: String) {
+        val live = streams[session] ?: return
+        require(live.turn.answer.length + delta.length <= 16384)
+        live.turn = live.turn.copy(answer = live.turn.answer + delta)
+        // Keep the first fragment and periodic checkpoints. Never replay a partial answer.
+        if (live.parts++ % 4 == 0) check(store.checkpoint(session, live.turn))
+        val view = book ?: return
+        if (view.selected == session) {
+            current.value = current.value.copy(conversation = view.copy(
+                turns = view.turns.map { if (it.id == live.turn.id) live.turn else it },
+            ))
+        }
+    }
+
+    fun stop(session: Long, turn: String) = post { finish(session, turn, ReplyState.CANCELLED) }
+
+    private fun finish(session: Long, id: String, status: ReplyState) {
+        val live = streams[session] ?: return
+        if (live.turn.id != id) return
+        streams.remove(session)
+        live.job.cancel()
+        check(store.checkpoint(session, live.turn.copy(status = status)))
+        reload()
+    }
+
+    private fun stopAll() {
+        streams.toMap().forEach { (session, live) -> finish(session, live.turn.id, ReplyState.CANCELLED) }
+    }
+
+    override fun close() {
+        scope.launch {
+            try {
+                stopAll()
+            } finally {
+                store.close()
+                scope.cancel()
+            }
+        }
+    }
+}

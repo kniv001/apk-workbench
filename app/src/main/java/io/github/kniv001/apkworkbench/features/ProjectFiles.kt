@@ -65,7 +65,7 @@ internal fun ProjectFiles(
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onClose) {
-                Icon(painterResource(R.drawable.ic_back), stringResource(R.string.close_project))
+                Icon(painterResource(R.drawable.ic_back), stringResource(R.string.chat_back))
             }
             Column(Modifier.weight(1f)) {
                 val title = when (current) {

@@ -11,7 +11,7 @@
     <string name="recent">Recent projects</string>
     <string name="empty_recent">No recent projects</string>
     <string name="forget_title">Forget project?</string>
-    <string name="forget_body">Remove the record for %1$s and release its folder access. The original files will stay in place.</string>
+    <string name="forget_body">Remove %1$s, its conversations and drafts, and release access to its folder. The original files will stay in place.</string>
     <string name="remove">Forget</string>
     <string name="cancel">Cancel</string>
     <string name="loading">Opening snapshot…</string>

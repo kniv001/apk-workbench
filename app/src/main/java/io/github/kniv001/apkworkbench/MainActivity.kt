@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import io.github.kniv001.apkworkbench.features.ChatScreen
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -84,12 +86,24 @@ private fun Workbench(model: ProjectsModel) {
                 onForget = model::forget,
             )
         } else {
-            WorkspaceScreen(
-                workspace, state.view, model::select, onClose = model::close,
-                onFiles = model::showFiles, onChoose = model::choose,
-                onFailure = { model.windowFailed(workspace, it) },
-                onRefresh = { model.open(workspace.project.sourceKey) },
-            )
+            key(workspace.project.id) {
+                var files by rememberSaveable { mutableStateOf(false) }
+                val pages = rememberSaveableStateHolder()
+                if (files) {
+                    pages.SaveableStateProvider("files") {
+                        WorkspaceScreen(
+                            workspace, state.view, model::select, onClose = { files = false },
+                            onFiles = model::showFiles, onChoose = model::choose,
+                            onFailure = { model.windowFailed(workspace, it) },
+                            onRefresh = { model.open(workspace.project.sourceKey) },
+                        )
+                    }
+                } else {
+                    pages.SaveableStateProvider("chat") {
+                        ChatScreen(workspace, model.chat, onClose = model::close, onFiles = { files = true })
+                    }
+                }
+            }
         }
     }
 

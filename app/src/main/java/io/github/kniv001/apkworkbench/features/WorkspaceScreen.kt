@@ -95,7 +95,7 @@ internal fun WorkspaceScreen(
                     Column(width.fillMaxHeight().padding(horizontal = 10.dp)) {
                         Row(Modifier.heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = back) {
-                                val label = if (comparing) R.string.close_compare else R.string.close_project
+                                val label = if (comparing) R.string.close_compare else R.string.chat_back
                                 Icon(painterResource(R.drawable.ic_back), stringResource(label))
                             }
                             Text(

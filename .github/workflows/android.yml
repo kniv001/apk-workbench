@@ -39,9 +39,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
         with:
           cache-provider: basic
-      - name: Check and build app and instrumented tests
-        run: ./gradlew --console=plain check assembleDebug assembleDebugAndroidTest
-      - name: Check the packaged launcher and offline permissions
+      - name: Check and build offline, Plan and instrumented test packages
+        run: ./gradlew --console=plain check assembleDebug assembleDebugAndroidTest assemblePlan
+      - name: Verify signatures, package IDs, launchers and network permissions
         env:
           BUILD_TOOLS: ${{ steps.tools.outputs.buildTools }}
         shell: bash
@@ -58,3 +58,9 @@ jobs:
             echo "Unexpected INTERNET permission in offline build" >&2
             exit 1
           fi
+          plan=app/build/outputs/apk/plan/app-plan.apk
+          "$tools/apksigner" verify "$plan"
+          plan_info=$("$tools/aapt" dump badging "$plan")
+          grep -Fq "package: name='io.github.kniv001.apkworkbench.plan'" <<<"$plan_info"
+          grep -Fq "launchable-activity: name='io.github.kniv001.apkworkbench.MainActivity'" <<<"$plan_info"
+          grep -Fq "android.permission.INTERNET" <<<"$plan_info"

@@ -174,11 +174,26 @@ class ReadWorkspace private constructor(
                 is IOException -> Problem.UNAVAILABLE
                 else -> throw e
             }
-if (problem == Problem.CHANGED || problem == Problem.REVOKED) {
+            if (problem == Problem.CHANGED || problem == Problem.REVOKED) {
                 stale.set(true)
                 cache.clear()
             }
             throw WorkspaceException(problem, e)
+        }
+    }
+
+    /** Revalidate an index-only query without exposing the source or a mutable workspace. */
+    internal fun verifySnapshot(cancelled: () -> Boolean = { false }) {
+        checkState(cancelled)
+        try {
+            if (snapshot.indexed) verifyIndex(cancelled)
+            else if (scan(cancelled).id != snapshot.id) throw WorkspaceException(Problem.CHANGED)
+        } catch (failure: Exception) {
+            if (failure is WorkspaceException && failure.problem == Problem.CANCELLED) throw failure
+            stale.set(true)
+            cache.clear()
+            if (failure is UnknownSize) throw WorkspaceException(Problem.CHANGED)
+            throw failure
         }
     }
 

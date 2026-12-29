@@ -17,6 +17,15 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // Only this opt-in package may reach the Go service. Keep debug and release offline.
+    buildTypes {
+        create("plan") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".plan"
+            matchingFallbacks += "debug"
+        }
+    }
+
     buildFeatures {
         compose = true
         buildConfig = true

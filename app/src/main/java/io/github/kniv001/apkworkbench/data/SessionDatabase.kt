@@ -1,0 +1,129 @@
+package io.github.kniv001.apkworkbench.data
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import io.github.kniv001.apkworkbench.core.session.*
+
+/** The app owns this database. No source URIs, API keys or model-specific message formats. */
+internal class SessionDatabase(context: Context, name: String? = "sessions.db") :
+    SQLiteOpenHelper(context, name, null, 2), SessionStore {
+
+    override fun onConfigure(db: SQLiteDatabase) {
+        db.setForeignKeyConstraintsEnabled(true)
+    }
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE settings(
+            project TEXT PRIMARY KEY, selected INTEGER, enabled INTEGER NOT NULL DEFAULT 1)""")
+        db.execSQL("""CREATE TABLE sessions(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            project TEXT NOT NULL REFERENCES settings(project) ON DELETE CASCADE,
+            title TEXT NOT NULL DEFAULT '', draft TEXT NOT NULL DEFAULT '')""")
+        db.execSQL("CREATE INDEX project_sessions ON sessions(project, id)")
+        db.execSQL("""CREATE TABLE turns(
+            seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL,
+            session INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            prompt TEXT NOT NULL, revision TEXT NOT NULL, answer TEXT NOT NULL, status TEXT NOT NULL, go_model TEXT)""")
+        db.execSQL("CREATE INDEX session_turns ON turns(session, seq)")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        check(oldVersion == 1 && newVersion == 2)
+        db.execSQL("ALTER TABLE turns ADD COLUMN go_model TEXT")
+    }
+
+    private inline fun transaction(work: SQLiteDatabase.() -> Unit) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.work()
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun SQLiteDatabase.activate(project: String, session: Long?) {
+        val target = session ?: insertOrThrow("sessions", null, ContentValues().apply { put("project", project) })
+        val updated = update("settings", ContentValues().apply { put("selected", target) },
+            "project=? AND EXISTS(SELECT 1 FROM sessions WHERE project=? AND id=?)",
+            arrayOf(project, project, target.toString()))
+        check(updated == 1)
+    }
+
+    override fun recover(project: String) = transaction {
+        val created = insertWithOnConflict("settings", null,
+            ContentValues().apply { put("project", project) }, SQLiteDatabase.CONFLICT_IGNORE)
+        if (created != -1L) activate(project, null)
+        execSQL("""UPDATE turns SET status=? WHERE status=? AND
+            session IN (SELECT id FROM sessions WHERE project=?)""",
+            arrayOf(ReplyState.INTERRUPTED.name, ReplyState.STREAMING.name, project))
+    }
+
+    override fun select(project: String, session: Long?) = transaction { activate(project, session) }
+
+    override fun load(project: String, limit: Int): Conversation {
+        val db = readableDatabase
+        val args = arrayOf(project)
+        val (selected, enabled, draft) = db.rawQuery(
+            """SELECT selected, enabled, draft FROM settings JOIN sessions
+                ON sessions.id=settings.selected AND sessions.project=settings.project WHERE settings.project=?""", args,
+        ).use { c ->
+            check(c.moveToFirst())
+            Triple(c.getLong(0), c.getInt(1) != 0, c.getString(2))
+        }
+        val sessions = db.rawQuery("SELECT id, title FROM sessions WHERE project=? ORDER BY id DESC", args).use { c ->
+            buildList { while (c.moveToNext()) add(SessionInfo(c.getLong(0), c.getString(1))) }
+        }
+        val turns = db.rawQuery(
+            "SELECT prompt,revision,id,answer,status,go_model FROM turns WHERE session=? ORDER BY seq DESC LIMIT ?",
+            arrayOf(selected.toString(), (limit + 1).toString()),
+        ).use { c ->
+            buildList {
+                while (c.moveToNext()) add(Turn(c.getString(0), c.getString(1), c.getString(2),
+                    c.getString(3), ReplyState.valueOf(c.getString(4)), c.getString(5)))
+            }
+        }
+        return Conversation(project, sessions, selected, enabled, draft, turns.take(limit).reversed(), turns.size > limit)
+    }
+
+    override fun saveInput(session: Long, text: String) {
+        require(text.length <= MAX_INPUT)
+        writableDatabase.execSQL("UPDATE sessions SET draft=? WHERE id=?", arrayOf<Any>(text, session))
+    }
+
+    override fun enable(project: String, enabled: Boolean) {
+        writableDatabase.execSQL("UPDATE settings SET enabled=? WHERE project=?", arrayOf<Any>(if (enabled) 1 else 0, project))
+    }
+
+    // Persist acceptance and clear the input together, before starting a single stream.
+    override fun begin(session: Long, turn: Turn) = transaction {
+        require(turn.prompt.isNotBlank() && turn.prompt.length <= MAX_INPUT)
+        execSQL("""UPDATE sessions SET draft='',title=CASE WHEN title='' THEN ? ELSE title END WHERE id=?""",
+            arrayOf<Any>(turn.prompt.lineSequence().first().take(64), session))
+        insertOrThrow("turns", null, ContentValues().apply {
+            put("id", turn.id)
+            put("session", session)
+            put("prompt", turn.prompt)
+            put("revision", turn.revision)
+            put("answer", "")
+            put("status", ReplyState.STREAMING.name)
+            put("go_model", turn.goModel)
+        })
+    }
+
+    override fun checkpoint(session: Long, turn: Turn): Boolean {
+        val changes = ContentValues().apply {
+            put("status", turn.status.name)
+            put("answer", turn.answer)
+        }
+        return writableDatabase.update("turns", changes, "session=? AND id=? AND status=?",
+            arrayOf(session.toString(), turn.id, ReplyState.STREAMING.name)) == 1
+    }
+
+    override fun forget(project: String) {
+        writableDatabase.delete("settings", "project=?", arrayOf(project))
+    }
+}

@@ -2,6 +2,8 @@ package io.github.kniv001.apkworkbench.features
 
 import android.app.Application
 import android.util.Log
+import io.github.kniv001.apkworkbench.ai.DemoModel
+import io.github.kniv001.apkworkbench.data.SessionDatabase
 import io.github.kniv001.apkworkbench.BuildConfig
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -33,6 +35,10 @@ internal data class WorkbenchState(
 
 internal class ProjectsModel(application: Application) : AndroidViewModel(application) {
     private val store = ProjectStore(application)
+    val chat = ChatController(
+        SessionDatabase(application),
+        DemoModel(application.resources.configuration.locales[0].language == "zh"),
+    )
     private val current = MutableStateFlow(WorkbenchState())
     val state = current.asStateFlow()
     private val serial = Mutex()
@@ -92,6 +98,7 @@ internal class ProjectsModel(application: Application) : AndroidViewModel(applic
     }
 
     fun forget(project: Project) = execute {
+        chat.forget(project.id)
         store.forget(project)
         it.copy(recent = store.recent())
     }
@@ -103,6 +110,7 @@ internal class ProjectsModel(application: Application) : AndroidViewModel(applic
 
     fun close() {
         task?.cancel()
+        chat.attach(null)
         current.value.workspace?.close()
         current.value = WorkbenchState(recent = current.value.recent)
     }
@@ -111,14 +119,17 @@ internal class ProjectsModel(application: Application) : AndroidViewModel(applic
         current.value = current.value.copy(problem = null)
     }
 
-    private fun execute(operation: kotlinx.coroutines.CoroutineScope.(WorkbenchState) -> WorkbenchState) {
+    private fun execute(operation: suspend kotlinx.coroutines.CoroutineScope.(WorkbenchState) -> WorkbenchState) {
         task?.cancel()
         val previous = current.value.copy(problem = null, busy = false)
         current.value = previous.copy(busy = true)
         task = viewModelScope.launch {
             try {
                 val next = withContext(Dispatchers.IO) { serial.withLock { operation(previous) } }
-                if (previous.workspace !== next.workspace) previous.workspace?.close()
+                if (previous.workspace !== next.workspace) {
+                    chat.attach(next.workspace)
+                    previous.workspace?.close()
+                }
                 current.value = next
             } catch (error: CancellationException) {
                 throw error
@@ -129,6 +140,7 @@ internal class ProjectsModel(application: Application) : AndroidViewModel(applic
                     is SecurityException -> Problem.REVOKED
                     else -> Problem.UNAVAILABLE
                 }
+                chat.attach(null)
                 previous.workspace?.close()
                 current.value = WorkbenchState(recent = previous.recent, problem = problem)
             }
@@ -136,6 +148,7 @@ internal class ProjectsModel(application: Application) : AndroidViewModel(applic
     }
 
     override fun onCleared() {
+        chat.close()
         current.value.workspace?.close()
     }
 }
