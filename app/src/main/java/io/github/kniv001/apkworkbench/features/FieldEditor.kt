@@ -93,9 +93,17 @@ private fun MethodDetails(draft: Draft) {
                     "const/4 · const/16 · const · const-string\nmove · move-object · neg-int\n" +
                     "add-int · sub-int · mul-int   (/2addr)\nadd-int · mul-int   (/lit8 · /lit16)\n" +
                     "return · return-object · return-void", fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                Text(stringResource(R.string.method_dispatch_hint))
+                Text("packed-switch p0, 1=:one, 2=:two\nsparse-switch p0, -1=:low, 50=:high\n\n" +
+                    ".catch Ljava/lang/ArithmeticException; {:start .. :end} :fail\n" +
+                    ".catchall {:start .. :end} :other\nmove-exception v0 · throw v0",
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
                 Text(stringResource(R.string.method_call_hint))
                 Text("invoke-static {p0}, Ldemo/Calc;->twice(I)I\nmove-result p0\n\n" +
-                    "invoke-static · invoke-virtual · invoke-direct (/range)\nmove-result · move-result-object",
+                    "invoke-static · invoke-virtual · invoke-direct (/range)\nmove-result · move-result-object\n" +
+                    "const-wide · move-wide · move-result-wide · return-wide\n" +
+                    "int-to-long · long-to-double · double-to-int\n" +
+                    "cmp-long · cmpl-double · cmpg-double\nadd · sub · mul · div · rem (int, long, double)",
                     fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
             }
         }, confirmButton = {

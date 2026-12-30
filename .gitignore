@@ -11,6 +11,7 @@ captures/
 !app/src/androidTest/assets/edit-probe.apk
 !app/src/androidTest/assets/method-probe.apk
 !app/src/androidTest/assets/flow-probe.apk
+!app/src/androidTest/assets/dispatch-probe.apk
 !app/src/androidTest/assets/browse-probe.dex
 *.aab
 *.jks

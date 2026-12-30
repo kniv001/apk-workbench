@@ -24,6 +24,7 @@ internal data class DexMember(val method: Boolean, val index: Int, val signature
 }
 internal data class DexDetail(val owner: DexClass, val parent: String?, val interfaces: List<String>,
     val access: Int, val members: List<DexMember>)
+internal data class DexCatch(val start: Int, val end: Int, val type: String?, val handler: Int)
 internal data class DexBody(val registers: Int, val inputs: Int, val outputs: Int, val units: Int, val words: List<Int>, val tries: Int, val debugOffset: Int)
 
 /** One short-lived decoder per request. No class loading, materialized bytecode graph or unbounded seeks. */
@@ -266,13 +267,71 @@ internal class DexReader(
         return members
     }
 
-    fun body(member: DexMember): DexBody {
+    /** method_ids include external references. The index must be resolved in the caller's DEX. */
+    fun methodSymbol(index: Int): String {
+        val row = methods.row(index)
+        val owner = type(short(row), objectOnly = true)
+        return owner + "->" + name(uint(row + 4)) + prototype(short(row + 2))
+    }
+
+    /** Re-read try_items and the referenced encoded_catch_handler_list without dexlib2. */
+    fun catches(member: DexMember, body: DexBody): List<DexCatch> {
+        if (body.tries == 0) return emptyList()
+        dexCheck(body.tries in 1..16 && body.units in 1..192)
+        var at = member.codeOffset + 16 + body.units * 2
+        if (body.units % 2 != 0) {
+            dexCheck(short(at) == 0)
+            at += 2
+        }
+        range(at, 8 * body.tries)
+        val base = at + 8 * body.tries
+        val cursor = Cursor(base)
+        val lists = mutableMapOf<Int, List<Pair<String?, Int>>>()
+        val size = cursor.uleb()
+        dexCheck(size in 1..body.tries)
+        repeat(size) {
+            val offset = cursor.at - base
+            // Bounded to eight typed handlers. Their signed LEB128 count fits one byte.
+            val first = cursor.next()
+            dexCheck(first < 128)
+            val count = if (first and 64 == 0) first else first - 128
+            dexCheck(count in -8..8)
+            val handlers = mutableListOf<Pair<String?, Int>>()
+            repeat(kotlin.math.abs(count)) {
+                handlers += type(cursor.uleb(), objectOnly = true) to cursor.uleb()
+            }
+            if (count <= 0) handlers += null to cursor.uleb()
+            lists[offset] = handlers
+        }
+        val seen = mutableSetOf<Int>()
+        val result = mutableListOf<DexCatch>()
+        var end = 0
+        repeat(body.tries) {
+            val start = uint(at)
+            val length = short(at + 4)
+            val offset = short(at + 6)
+            dexCheck(start >= end && length > 0 && start <= body.units - length)
+            end = start + length
+            val group = lists[offset] ?: throw DexFailure(DexProblem.INVALID)
+            seen.add(offset)
+            for ((type, handler) in group) {
+                dexCheck(handler < body.units && result.size < 32)
+                result += DexCatch(start, end, type, handler)
+            }
+            at += 8
+        }
+        dexCheck(seen == lists.keys)
+        return result
+    }
+
+    fun body(member: DexMember, maxWords: Int = 64): DexBody {
+        dexCheck(maxWords in 1..192)
         dexCheck(member.method && member.codeOffset != 0)
         val at = pointer(member.codeOffset, 4)
         val units = uint(at + 12)
         dexCheck(units <= (length - at - 16) / 2 && short(at) >= short(at + 2))
         return DexBody(short(at), short(at + 2), short(at + 4), units,
-            List(minOf(units, 64)) { short(at + 16 + it * 2) }, short(at + 6), uint(at + 8))
+            List(minOf(units, maxWords)) { short(at + 16 + it * 2) }, short(at + 6), uint(at + 8))
     }
 
     fun verify() = source.verifySnapshot(cancelled)

@@ -195,6 +195,196 @@ class MethodEditsTest {
         }
     }
 
+    private val dispatch = File("src/androidTest/assets/dispatch-probe.apk")
+    private val calculator = "Ldev/kniv001/workbench/dispatchprobe/Calculator;"
+    private val worker = "Ldev/kniv001/workbench/dispatchprobe/Worker;"
+    private val route = methodKey(calculator, "route(I)J")
+    private val routing = """.locals 3
+packed-switch p0, 0=:divide, 1=:large, 2=:divide
+sparse-switch p0, -3=:small, 99=:ratio
+const-wide/16 v0, -5
+return-wide v0
+:small
+const-wide/16 v0, 16
+return-wide v0
+:large
+const-wide v0, 3000000000
+invoke-static {v0, v1}, Ldev/kniv001/workbench/dispatchprobe/Worker;->scale(J)J
+move-result-wide v0
+return-wide v0
+:ratio
+int-to-double v0, p0
+invoke-static/range {v0 .. v1}, Ldev/kniv001/workbench/dispatchprobe/Worker;->scale(D)D
+move-result-wide v0
+double-to-long v0, v0
+return-wide v0
+:divide
+int-to-long v0, p0
+:start
+invoke-static {v0, v1}, Ldev/kniv001/workbench/dispatchprobe/Worker;->split(J)J
+:end
+move-result-wide v0
+return-wide v0
+:recover
+move-exception v2
+const-wide/16 v0, -99
+return-wide v0
+.catch Ljava/lang/ArithmeticException; {:start .. :end} :recover"""
+
+    @Test fun decodesD8SwitchAndCatchAndReopensBothOverloadsAfterHistory() = sample(dispatch) {
+        val baseline = inspect(route).text
+        val legacy = methodKey(calculator, "legacy(I)J")
+        val keys = methodKey(calculator, "keys(I)I")
+        val caught = inspect(legacy).text
+        assertTrue(caught.contains(".catch Ljava/lang/ArithmeticException;"))
+        assertTrue(caught.contains("$worker->split(J)J"))
+        val sparse = inspect(keys).text
+        assertTrue(sparse.contains("sparse-switch"))
+        commit(preflight(stage(route, routing)))
+        move(load().head, false)
+        assertEquals(baseline, inspect(route).text)
+        move(load().head, true)
+        assertEquals(routing, inspect(route).text)
+        ZipFile(output()).use { zip ->
+            val selected = readMethods(zip.part("classes2.dex"), setOf(route, legacy, keys), peers = PeerMethods(zip, path))
+            assertEquals(caught, selected.getValue(legacy).text)
+            assertEquals(sparse, selected.getValue(keys).text)
+            val text = selected.getValue(route).text
+            assertTrue(text.contains("packed-switch p0, 0=:L15, 1=:L6, 2=:L15"))
+            assertTrue(text.contains("sparse-switch p0, -3=:L4, 99=:L10"))
+            assertTrue(text.contains("$worker->scale(J)J"))
+            assertTrue(text.contains("$worker->scale(D)D"))
+            assertTrue(text.contains(".catch Ljava/lang/ArithmeticException; {:L16 .. :L17} :L19"))
+            ZipFile(original).use { source ->
+                for (file in listOf("classes.dex", "classes3.dex")) assertArrayEquals(source.part(file), zip.part(file))
+            }
+        }
+    }
+
+    @Test fun roundTripsPairOverlapWideOpsCatchAllRethrowAndSixWordInvoke() = sample(dispatch) {
+        val copy = methodKey(calculator, "copy(J)J")
+        val ratio = methodKey(calculator, "ratio(D)D")
+        val wide = ".locals 4\nmove-wide v0, p0\nmove-wide v1, v0\nconst-wide/32 v3, -40000\n" +
+            "mul-long v1, v1, v3\nadd-long/2addr v1, v1\nneg-long v0, v1\nreturn-wide v0"
+        val double = ".locals 2\nconst-wide/high16 v0, 4607182418800017408\ndiv-double/2addr p0, v0\n" +
+            "neg-double v0, p0\nreturn-wide v0"
+        val range = ".locals 6\nint-to-long v0, p0\nint-to-double v2, p0\nconst-wide v4, -9223372036854775808\n" +
+            ":L3\ninvoke-static/range {v0 .. v5}, $worker->combine(JDJ)J\n:L4\nmove-result-wide v0\nreturn-wide v0\n" +
+            ":L6\nmove-exception p0\nthrow p0\n.catchall {:L3 .. :L4} :L6"
+        val expected = mapOf(copy to wide, ratio to double, route to range)
+        for ((key, text) in expected) commit(preflight(stage(key, text)))
+        ZipFile(output()).use { zip ->
+            val methods = readMethods(zip.part("classes2.dex"), expected.keys, true, PeerMethods(zip, path))
+            assertEquals(expected, methods.mapValues { it.value.text })
+            assertEquals(6, methods.getValue(route).assemble(range).outs)
+        }
+    }
+
+    @Test fun rejectsInvalidCasesHandlersPairsAndPeersWithoutLosingTheDraft() = sample(dispatch) {
+        val badCatch = ".locals 3\n:start\ndiv-int v0, p0, p0\n:end\nint-to-long v0, v0\nreturn-wide v0\n" +
+            ":handler\nmove-exception v2\nint-to-long v0, v0\nreturn-wide v0\n.catchall {:start .. :end} :handler"
+        var draft = stage(route, routing)
+        for ((fault, bad) in listOf(
+            CodeFault.SWITCH to routing.replace("1=:large", "0=:large"),
+            CodeFault.SWITCH to routing.replace("2=:divide", "4=:divide"),
+            CodeFault.SWITCH to routing.replace("99=:ratio", "-4=:ratio"),
+            CodeFault.TARGET to routing.replace("99=:ratio", "99=:none"),
+            CodeFault.HANDLER to routing.replace("0=:divide", "0=:recover"),
+            CodeFault.HANDLER to routing.replace(":start .. :end", ":end .. :start"),
+            CodeFault.HANDLER to routing.replace(":start .. :end", ":divide .. :start"),
+            CodeFault.HANDLER to routing.replace("ArithmeticException", "String"),
+            CodeFault.HANDLER to routing + "\n.catchall {:divide .. :end} :recover",
+            CodeFault.HANDLER to routing + "\n.catchall {:start .. :end} :recover\n.catch Ljava/lang/Error; {:start .. :end} :recover",
+            CodeFault.TYPE to badCatch,
+            CodeFault.WIDE to routing.replace("{v0, v1}", "{v0, v2}"),
+            CodeFault.WIDE to routing.replace("int-to-double", "int-to-long"),
+            CodeFault.WIDE to routing.replace("const-wide/16 v0, 16", "const-wide/16 v0, 16\nconst/4 v1, 2"),
+            CodeFault.WIDE to ".locals 1\nconst-wide/16 p0, 1\nreturn-wide p0",
+            CodeFault.RESULT to routing.replace("move-result-wide", "move-result"),
+            CodeFault.CALL to routing.replace("scale(J)J", "local(J)J"),
+            CodeFault.CALL to routing.replace("scale(J)J", "scale(J)D"),
+            CodeFault.CALL to routing.replace("v0 .. v1", "v0 .. v2"),
+        )) {
+            draft = checkpoint(draft, bad).drafts.single()
+            val error = assertThrows(EditFailure::class.java) { preflight(draft) }
+            assertEquals(bad, fault, error.diagnostic?.fault)
+            assertTrue(error.diagnostic!!.line > 0)
+            assertEquals(draft, load().drafts.single())
+        }
+        assertTrue(load().versions.isEmpty())
+    }
+
+    @Test fun rejectsMissingOrDuplicatePeerAndNeverResolvesByDexOrder() = sample(dispatch) {
+        val draft = stage(route, routing)
+        val candidate = dir.newFile()
+        buildCandidate(original, candidate, listOf(draft))
+        for (copies in listOf(0, 2)) {
+            val other = dir.newFile()
+            ZipOutputStream(other.outputStream()).use { out ->
+                ZipFile(candidate).use { src ->
+                    for (n in 1..2 + copies) {
+                        out.putNextEntry(ZipEntry(if (n == 1) "classes.dex" else "classes$n.dex"))
+                        out.write(src.part(when (n) {
+                            1 -> "classes.dex"
+                            2 -> "classes2.dex"
+                            else -> "classes3.dex"
+                        }))
+                        out.closeEntry()
+                    }
+                }
+            }
+            ZipFile(other).use { zip ->
+                failure(EditIssue.METHOD) {
+                    readMethods(zip.part("classes2.dex"), setOf(route), peers = PeerMethods(zip, path))
+                }
+            }
+        }
+    }
+
+    @Test fun verifiesRealSwitchArmsExceptionTypesLiteralsAndPeerSymbols() = sample(dispatch) {
+        val draft = stage(route, routing)
+        val file = dir.newFile()
+        for (wrong in listOf(
+            routing.replace("2=:divide", "2=:large"),
+            routing.replace("-3=:small", "-8=:small"),
+            routing.replace("ArithmeticException", "RuntimeException"),
+            routing.replace("3000000000", "3000000001"),
+            routing.replace("scale(J)J", "split(J)J"),
+        )) {
+            buildCandidate(original, file, listOf(draft.copy(text = wrong)))
+            failure(EditIssue.CANDIDATE) { verifyCandidate(original, file, listOf(draft)) }
+        }
+    }
+
+    @Test fun rechecksTableAlignmentArmsAndTryBoundariesEvenWhenDexChecksumsMatch() = sample(dispatch) {
+        commit(preflight(stage(route, routing)))
+        ZipFile(output()).use { zip ->
+            val bytes = zip.part("classes2.dex")
+            val at = withMethodDex(bytes) { dex -> dex.detail(0).members.single { it.signature == "route(I)J" }.codeOffset }
+            val code = at + 16
+            val source = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            val table = code + 2 * source.getInt(code + 2)
+            val sparse = code + 6 + 2 * source.getInt(code + 8)
+            val region = code + source.getInt(at + 12) * 2
+            for ((offset, value) in listOf(
+                code + 2 to 3, table to 512, table + 2 to 33, table + 8 to 1,
+                table + 8 to ((table - code) / 2), sparse + 10 to 65535, region to 1,
+                region + 4 to 0, region + 6 to 0, region + 6 to 65535,
+            )) {
+                val edited = bytes.copyOf()
+                val buffer = java.nio.ByteBuffer.wrap(edited).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                buffer.putShort(offset, value.toShort())
+                java.security.MessageDigest.getInstance("SHA-1").apply { update(edited, 32, edited.size - 32) }
+                    .digest().copyInto(edited, 12)
+                buffer.putInt(8, java.util.zip.Adler32().apply { update(edited, 12, edited.size - 12) }.value.toInt())
+                val error = assertThrows("offset=$offset value=$value", EditFailure::class.java) {
+                    readMethods(edited, setOf(route), peers = PeerMethods(zip, path))
+                }
+                assertEquals(EditIssue.METHOD, error.issue)
+            }
+        }
+    }
+
     @Test fun newBodyCanGrowAndReopenWithoutChangingAnOverloadOrPrimaryDex() = sample {
         assertEquals(before, inspect().text)
         val draft = stage()

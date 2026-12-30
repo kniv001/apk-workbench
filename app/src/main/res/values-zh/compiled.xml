@@ -28,17 +28,21 @@
     <string name="method_edit">编辑方法</string>
     <string name="method_original">原始指令</string>
     <string name="method_saved">已保存 · V%1$d</string>
-    <string name="method_unsupported">此方法仅可查看。请核对 DEX 大小（最多 2 MiB）、指令、类型及调用目标。暂不支持异常处理。</string>
+    <string name="method_unsupported">此方法仅可查看。请核对 DEX 大小（最多 2 MiB）、指令、异常区间、类型及调用目标。</string>
     <string name="method_syntax">请核对 .locals、指令、寄存器编号、常量范围与返回类型。</string>
     <string name="method_help">v 局部寄存器 · p 参数 · 十进制常量</string>
     <string name="method_operations">支持的指令</string>
     <string name="method_hint">最多 16 个寄存器、32 条指令（64 个代码单元）。签名固定，每行一条指令，参数从 p0 开始。实例方法的 p0 保留给自身。保存会替换方法体并移除该方法原有的调试行号。</string>
-    <string name="method_branch_hint">标签单独占一行。合流后读取的寄存器须在每条路径上类型一致，每个代码块都要有到达返回指令的路径。以下示例适用于静态 (I)I 方法。</string>
-    <string name="method_call_hint">用完整签名调用同一 DEX 中已有的静态方法，或用 p0 调用本类虚方法、私有方法。读取返回值的指令须紧跟调用。</string>
+    <string name="method_branch_hint">标签单独占一行。合流后读取的寄存器须在每条路径上类型一致，每个代码块都要有到达返回或抛出指令的路径。以下示例适用于静态 (I)I 方法。</string>
+    <string name="method_call_hint">可用完整签名调用同一 APK 各 DEX 中的公开静态方法。本类虚方法和私有实例方法用 p0 调用。J、D 各占两个连续寄存器，调用需写出两格，返回值紧跟调用读取。</string>
     <string name="method_line">第 %1$d 行 · %2$s</string>
     <string name="method_target">请检查缺失、重复或无效的标签。不能跳到自身或 move-result。</string>
     <string name="method_flow">存在不可达指令、缺失返回或没有出口的循环。</string>
     <string name="method_type">寄存器未赋值、合流后类型不一致，或与所需类型不符。</string>
     <string name="method_call">请核对目标声明、访问权限、调用类型与参数列表。</string>
     <string name="method_result">请将匹配返回类型的 move-result 紧接在非 void 调用之后。</string>
+    <string name="method_dispatch_hint">每个 switch 最多 32 个升序键，packed 要求连续。未命中时执行下一条。异常区间含起点、不含终点，处理入口可先用 move-exception 取异常。含表和对齐共限 192 个代码单元。</string>
+    <string name="method_handler">检查异常类型、区间和入口。普通路径不能进入异常处理入口。</string>
+    <string name="method_switch">检查分支键的数量与顺序。packed 的键必须连续且不能重复。</string>
+    <string name="method_wide">请检查 long 或 double 的类型和寄存器对，确保连续且两格都有效。</string>
 </resources>

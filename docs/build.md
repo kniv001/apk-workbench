@@ -50,7 +50,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 1. 导入自有的单个 APK，打开 `./apk/classes.dex` 或 `classes2.dex` 等根目录 DEX。进入类，点有代码的方法，再点「编辑方法」。目标由文件路径、类描述符、方法名、参数和返回类型共同确定。代码偏移只用于查看原件。
 2. 第一行 `.locals N` 声明局部寄存器数，`v0` 起为局部寄存器，`p0` 起为参数。实例方法的 `p0` 保留给自身。使用十进制整数和双引号字符串。支持的指令可在编辑页查看。修改后可从菜单查看差异，直接返回会保留草稿。
 3. 「保存」会预检并提交到工程版本。原始指令、文件和会话引用仍取自导入快照。类页的「草稿箱」可恢复未完成的编辑、撤销、重做或验证候选 APK。旧草稿须先另存到当前版本。编辑器不加载或执行导入代码。
-4. 仅支持限额内、可完整往返验证的短方法，参数和返回类型限 `int`、`String`，另允许 `void` 返回。最多 16 个寄存器、32 条指令、64 个代码单元。字符串最多 512 个 UTF-16 单元，不支持控制字符、引号或转义。构造器、无方法体、异常处理和未知指令保持只读。保留签名并移除被改方法的旧调试行号。
+4. 仅支持限额内、可完整往返验证的短方法，参数和返回类型限 `int`、`String`、`long`、`double`，另允许 `void` 返回。最多 16 个寄存器、32 条可执行指令、64 个可执行代码单元，含分支表和填充共 192 个代码单元。字符串最多 512 个 UTF-16 单元，不支持控制字符、引号或转义。构造器、无方法体、超出支持范围的异常处理和未知指令保持只读。保留签名并移除被改方法的旧调试行号。
 5. 目标 DEX 每份上限 2 MiB、2,048 个类、16,384 个方法 ID 和 32,768 个字符串，另受浏览器解析预算限制。预检和提交都复核来源、父版本、目标原文和寄存器类型，使用 [Google dexlib2](https://github.com/google/smali) 整体重写被选 DEX。浏览未修改的文件仍按窗口读取。
 6. 验证时重新打开源包与候选。工作台的只读解码器按 [Dalvik 指令格式](https://source.android.com/docs/core/runtime/dalvik-bytecode) 解读选定方法，核对真实寄存器、操作数、常量与返回值类型。将原方法体放回候选的内存视图后，比较两边经 dexlib2 规范化的内容，核对其他方法、控制流及异常处理。再检查候选重序列化一致性，排除隐藏的额外字节。未选条目逐一比较摘要。签名前后重复复读，导出后核对文档摘要和证书。静态验证覆盖这些约束，运行结果仍需对照样本。
 
@@ -70,9 +70,9 @@ return v0
 ### 分支、跳转与调用
 
 - 标签单独占一行，形如 `:low`。标签名由字母、数字和下划线组成，首位不能是数字。支持 `if-eq/ne/lt/ge/gt/le` 和各自的零比较形式（如 `if-lez`），以及 `goto`、`goto/16`、`goto/32`。写回按指令长度计算相对偏移。复读从实际指令边界和有符号位移重建目标，按目标指令序号统一标签，单纯改标签名不会产生新版本。
-- 支持 `invoke-static`，跨类仅允许同一 DEX 内公开类的公开静态方法。实例方法可用 `p0` 调用本类的 `invoke-virtual` 和私有 `invoke-direct`。通常最多 5 个寄存器，连续区间用 `/range` 和 `{p0 .. p1}`。按完整类名、方法名、参数和返回值解析声明。若读取调用结果，`move-result` 或 `move-result-object` 必须紧跟匹配的非 void 调用。拒绝未知引用、外部依赖、跨 DEX 调用和未支持的分派方式。
-- 预检沿条件分支、跳转和顺序路径检查赋值与类型。循环回边重新参与合流。只有所有到达路径都赋予相容类型才允许读取寄存器。拒绝跳入指令中间或结果读取指令、不可达代码、越过方法末尾、缺失标签和没有任何返回路径的循环。检查不能证明循环一定终止，也不能证明被调用方法没有副作用。出错后保留草稿，编辑器标出出错行及原因。
-- 复读按 [Android 指令格式](https://source.android.com/docs/core/runtime/instruction-formats) 解码分支、参数寄存器和调用引用，核对方法声明、结果读取、`outs_size` 和跳转拓扑，再对照提交计划。未选方法仍用规范化比较。涉及 `switch`、异常处理、宽类型、对象构造或其他未知指令的目标保持只读。
+- 支持 `invoke-static`，跨类仅允许同一 APK 内公开类的公开静态方法。实例方法可用 `p0` 调用本类的 `invoke-virtual` 和私有 `invoke-direct`。通常最多 5 个寄存器，连续区间用 `/range` 和 `{p0 .. p1}`。按完整类名、方法名、参数和返回值解析声明。若读取调用结果，`move-result`、`move-result-object` 或 `move-result-wide` 必须紧跟匹配的非 void 调用。拒绝未知引用、外部依赖、类归属冲突和未支持的分派方式。
+- 预检沿条件分支、多路分支、异常边、跳转和顺序路径检查赋值与类型。循环回边重新参与合流。只有所有到达路径都赋予相容类型才允许读取寄存器。拒绝跳入指令中间或结果读取指令、不可达代码、越过方法末尾、缺失标签和没有返回或抛出路径的循环。检查不能证明循环一定终止，也不能证明被调用方法没有副作用。出错后保留草稿，编辑器标出出错行及原因。
+- 复读按 [Android 指令格式](https://source.android.com/docs/core/runtime/instruction-formats) 解码分支、参数寄存器和调用引用，核对方法声明、结果读取、`outs_size` 和跳转拓扑，再对照提交计划。未选方法仍用规范化比较。涉及对象构造或其他未知指令的目标保持只读。
 
 用 `python scripts/method_fixture.py --flow` 可重建 `app/src/androidTest/assets/flow-probe.apk`。在 `classes2.dex` 打开 `Calculator.choose(I)I`，将输入为正时的操作改为调用已有的 `twice(I)I`，其余输入取相反数。
 
@@ -89,6 +89,17 @@ return v0
 ```
 
 先把第 5 行临时改为 `goto :absent`，确认预检指出第 5 行、版本未推进。修正后保存并验证候选。原版和修改版以同一测试证书签名，分别启动，正数 6 的结果从 8 变为 12，零从 2 变为 0，负数 −3 从 0 变为 3。`score()` 应保持 42。
+
+### 三 DEX 分支与异常对照
+
+用 `python scripts/method_fixture.py --dispatch` 生成 `app/src/androidTest/assets/dispatch-probe.apk`。导入后打开 `classes2.dex` 中的 `Calculator.route(I)J`。下面是编辑器的简写语法。完整例子见 [MethodWriteTest](../app/src/androidTest/java/io/github/kniv001/apkworkbench/MethodWriteTest.kt) 的 `routing`。
+
+- `packed-switch p0, 0=:zero, 1=:one` 要求键连续。`sparse-switch p0, -3=:low, 99=:high` 允许间隔。每条最多 32 个严格递增的有符号整数键。未命中则顺序执行下一条。表放在指令末尾，写回器负责四字节对齐。复读独立检查表标记、大小、顺序、对齐和相对于分支指令的偏移。带内嵌表的原方法保持只读。
+- `.catch Ljava/lang/ArithmeticException; {:start .. :end} :fail` 覆盖起点至终点前的指令。`.catchall {:start .. :end} :other` 放在该区间末尾。支持常见 Java 异常，详见 [MethodRegions](../app/src/main/java/io/github/kniv001/apkworkbench/core/edit/MethodRegions.kt)。最多 16 个不相交区间，合计 32 条处理规则，每区间最多 8 个带类型的处理器和一个兜底。异常边沿用指令写入前的状态。处理入口可用 `move-exception v2` 接收异常，再用 `throw v2` 重新抛出。普通控制流不能进入处理入口。
+- `long` 和 `double` 占连续两格。宽常量按有符号十进制写入原始位模式。支持宽移动、算术、类型转换和比较。调用写出完整寄存器对，例如 `invoke-static {v0, v1}, Ldev/kniv001/workbench/dispatchprobe/Worker;->scale(J)J`。用 `move-result-wide v0` 接收结果。预检拒绝覆盖半对后继续读取，以及长整数与双精度值混用。
+- 跨 DEX 解析按完整描述符查找唯一实现。检查根目录连续编号的最多 8 个 DEX，各文件受上述编辑限额约束。其它 DEX 最多索引 8,192 个类，按需读取最多 64 个类详情，单次索引及回查累计最多 24 MiB。写回时由调用者的引用表记录目标。复读从候选包重建索引，独立解码 [DEX 异常表](https://source.android.com/docs/core/runtime/dex-format#code-item) 和调用者的实际方法引用，再核对提交计划与未改文件摘要。
+
+运行 `MethodWriteTest#editDispatchAndExport` 可复现重复键拒绝、修复草稿、保存、撤销恢复与签名复读。运行对照用同一证书签名的两份样本。原版返回输入值，修改版输入 `0, 1, 2, -3, 99, 9` 依次得到 `-99, 6000000000, 42, 16, 148, -5`。两版 `score()` 均应为 42。静态校验只覆盖支持的指令与[字节码约束](https://source.android.com/docs/core/runtime/constraints)子集。
 
 ## SO 只读浏览
 

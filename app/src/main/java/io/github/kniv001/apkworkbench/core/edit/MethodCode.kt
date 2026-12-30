@@ -10,13 +10,15 @@ internal fun requireMethod(ok: Boolean) = checkEdit(ok, EditIssue.METHOD)
 
 internal const val STRING_TYPE = "Ljava/lang/String;"
 internal data class MethodShape(val inputs: List<String>, val result: String) {
+    val words = inputs.flatMap { if (it.wide()) listOf(it, HIGH) else listOf(it) }
+
     companion object {
         fun of(signature: String, flags: Int): MethodShape {
             requireMethod(!signature.startsWith("<") && flags and 0x10500 == 0)
             val args = signature.substringAfter('(').substringBefore(')')
-            val parameters = Regex("I|Ljava/lang/String;").findAll(args).map { it.value }.toList()
+            val parameters = Regex("[IJD]|Ljava/lang/String;").findAll(args).map { it.value }.toList()
             val result = signature.substringAfter(')')
-            requireMethod(args == parameters.joinToString("") && result in setOf("I", "V", STRING_TYPE))
+            requireMethod(args == parameters.joinToString("") && result in setOf("I", "J", "D", "V", STRING_TYPE))
             val receiver = if (flags and 8 == 0) listOf("this") else emptyList()
             return MethodShape(receiver + parameters, result)
         }
@@ -26,6 +28,18 @@ internal data class MethodShape(val inputs: List<String>, val result: String) {
 internal data class MethodPlan(val text: String, val code: ImmutableMethodImplementation, val outs: Int)
 
 private val operators = mapOf(
+    "div-int" to listOf(Opcode.DIV_INT, Opcode.DIV_INT_2ADDR),
+    "rem-int" to listOf(Opcode.REM_INT, Opcode.REM_INT_2ADDR),
+    "add-long" to listOf(Opcode.ADD_LONG, Opcode.ADD_LONG_2ADDR),
+    "sub-long" to listOf(Opcode.SUB_LONG, Opcode.SUB_LONG_2ADDR),
+    "mul-long" to listOf(Opcode.MUL_LONG, Opcode.MUL_LONG_2ADDR),
+    "div-long" to listOf(Opcode.DIV_LONG, Opcode.DIV_LONG_2ADDR),
+    "rem-long" to listOf(Opcode.REM_LONG, Opcode.REM_LONG_2ADDR),
+    "add-double" to listOf(Opcode.ADD_DOUBLE, Opcode.ADD_DOUBLE_2ADDR),
+    "sub-double" to listOf(Opcode.SUB_DOUBLE, Opcode.SUB_DOUBLE_2ADDR),
+    "mul-double" to listOf(Opcode.MUL_DOUBLE, Opcode.MUL_DOUBLE_2ADDR),
+    "div-double" to listOf(Opcode.DIV_DOUBLE, Opcode.DIV_DOUBLE_2ADDR),
+    "rem-double" to listOf(Opcode.REM_DOUBLE, Opcode.REM_DOUBLE_2ADDR),
     "add-int" to listOf(Opcode.ADD_INT, Opcode.ADD_INT_2ADDR, Opcode.ADD_INT_LIT8, Opcode.ADD_INT_LIT16),
     "mul-int" to listOf(Opcode.MUL_INT, Opcode.MUL_INT_2ADDR, Opcode.MUL_INT_LIT8, Opcode.MUL_INT_LIT16),
     "sub-int" to listOf(Opcode.SUB_INT, Opcode.SUB_INT_2ADDR),
@@ -34,7 +48,8 @@ private val operators = mapOf(
 /** Instruction parsing records typed uses and writes. Only the flow pass decides whether a
  * read is valid on every incoming path. Offsets are then laid out in 16-bit code units. */
 internal fun Declaration.assemble(text: String, declarations: Declarations): MethodPlan {
-    val (inputs, result) = shape
+    val inputs = shape.words
+    val result = shape.result
     val source = MethodLines(text)
     val locals = source.locals
     val registers = locals + inputs.size
@@ -68,7 +83,56 @@ internal fun Declaration.assemble(text: String, declarations: Declarations): Met
         resultCode += when {
             op.startsWith("if-") || op.startsWith("goto") -> step.jump(source.labels, ::reg)
             op.startsWith("invoke-") -> step.invoke(this, declarations, locals, ::address).also {
-                outs = maxOf(outs, step.reads.size)
+                outs = maxOf(outs, step.argumentWords)
+            }
+            op == "packed-switch" || op == "sparse-switch" -> {
+                syntax(args.size >= 2, CodeFault.SWITCH)
+                step.switch(source.labels, reg(0, "I"))
+            }
+            op == "move-exception" -> {
+                count(1)
+                ImmutableInstruction11x(Opcode.MOVE_EXCEPTION, dest("exception"))
+            }
+            op == "throw" -> {
+                count(1)
+                ImmutableInstruction11x(Opcode.THROW, reg(0, "exception"))
+            }
+            op == "move-result-wide" -> {
+                count(1)
+                val type = source.steps.getOrNull(index - 1)?.result ?: invalid(CodeFault.RESULT)
+                syntax(type.wide(), CodeFault.RESULT)
+                ImmutableInstruction11x(Opcode.MOVE_RESULT_WIDE, dest(type))
+            }
+            op == "return-wide" -> {
+                count(1)
+                syntax(result.wide(), CodeFault.WIDE)
+                ImmutableInstruction11x(Opcode.RETURN_WIDE, reg(0, result))
+            }
+            op in conversions -> {
+                count(2)
+                val (opcode, from, to) = conversions.getValue(op)
+                ImmutableInstruction12x(opcode, dest(to), reg(1, from))
+            }
+            op in comparisons -> {
+                count(3)
+                val (opcode, type) = comparisons.getValue(op)
+                ImmutableInstruction23x(opcode, dest(), reg(1, type), reg(2, type))
+            }
+            op.startsWith("const-wide") -> {
+                count(2)
+                val value = args[1].toLongOrNull() ?: invalid()
+                syntax(value.toString() == args[1])
+                val id = dest("W")
+                when (op) {
+                    "const-wide/16" -> ImmutableInstruction21s(Opcode.CONST_WIDE_16, id, number(1, -32768, 32767))
+                    "const-wide/32" -> ImmutableInstruction31i(Opcode.CONST_WIDE_32, id, number(1, Int.MIN_VALUE, Int.MAX_VALUE))
+                    "const-wide" -> ImmutableInstruction51l(Opcode.CONST_WIDE, id, value)
+                    "const-wide/high16" -> {
+                        syntax(value shl 16 == 0L)
+                        ImmutableInstruction21lh(Opcode.CONST_WIDE_HIGH16, id, value)
+                    }
+                    else -> invalid()
+                }
             }
             op == "move-result" || op == "move-result-object" -> {
                 count(1)
@@ -116,16 +180,20 @@ internal fun Declaration.assemble(text: String, declarations: Declarations): Met
             else -> {
                 val base = op.substringBefore('/')
                 val codes = operators[base] ?: invalid()
+                val type = when (base.substringAfter('-')) {
+                    "long" -> "J"
+                    "double" -> "D"
+                    else -> "I"
+                }
                 when (op) {
                     base -> {
                         count(3)
-                        val b = reg(1, "I")
-                        val c = reg(2, "I")
-                        ImmutableInstruction23x(codes[0], dest(), b, c)
+                        ImmutableInstruction23x(codes[0], dest(type), reg(1, type), reg(2, type))
                     }
                     "$base/2addr" -> {
                         count(2)
-                        ImmutableInstruction12x(codes[1], reg(0, "I"), reg(1, "I"))
+                        reg(0, type)
+                        ImmutableInstruction12x(codes[1], dest(type), reg(1, type))
                     }
                     "$base/lit8", "$base/lit16" -> {
                         count(3)
@@ -140,6 +208,7 @@ internal fun Declaration.assemble(text: String, declarations: Declarations): Met
         }
     }
     source.verifyFlow(inputs)
-    val code = ImmutableMethodImplementation(registers, source.resolve(resultCode), emptyList(), emptyList())
+    val layout = source.layout(resultCode)
+    val code = ImmutableMethodImplementation(registers, layout.code, layout.tries, emptyList())
     return MethodPlan(source.render(), code, outs)
 }

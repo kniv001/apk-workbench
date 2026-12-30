@@ -4,7 +4,7 @@ import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.instruction.Instruction
 import com.android.tools.smali.dexlib2.immutable.instruction.*
 
-internal enum class CodeFault { FORMAT, TARGET, FLOW, TYPE, CALL, RESULT }
+internal enum class CodeFault { FORMAT, TARGET, FLOW, TYPE, CALL, RESULT, HANDLER, SWITCH, WIDE }
 internal data class Diagnostic(val line: Int, val fault: CodeFault)
 internal fun invalid(fault: CodeFault = CodeFault.FORMAT, line: Int = 0): Nothing =
     throw EditFailure(EditIssue.INSTRUCTIONS, Diagnostic(line, fault))
@@ -32,9 +32,13 @@ internal class CodeStep(val line: Int, val op: String, var args: List<String>) {
     val reads = mutableListOf<Pair<Int, String>>()
     var write: Pair<Int, String>? = null
     var result: String? = null
+    var argumentWords = 0
+    val cases = mutableListOf<Pair<Int, Int>>()
+    val canThrow get() = op.startsWith("invoke-") || op == "throw" || op == "const-string" ||
+        op.substringBefore('/') in setOf("div-int", "rem-int", "div-long", "rem-long")
     var target: Int? = null
     var branch: ((Int) -> Instruction)? = null
-    val returns get() = op.startsWith("return")
+    val returns get() = op.startsWith("return") || op == "throw"
 
     fun jump(labels: Map<String, Int>, read: (Int, String) -> Int): Instruction {
         target = labels[args.lastOrNull() ?: invalid(CodeFault.TARGET)] ?: invalid(CodeFault.TARGET)
@@ -68,15 +72,18 @@ internal class MethodLines(text: String) {
     val labels = mutableMapOf<String, Int>()
     val steps = mutableListOf<CodeStep>()
     val locals: Int
+    val catches: List<Handler>
 
     init {
         syntax(text.length <= 8192)
         val lines = text.lineSequence().map { it.trim() }.withIndex().filter { it.value.isNotEmpty() }.toList()
-        syntax(lines.size in 2..65)
+        syntax(lines.size in 2..98)
         locals = Regex("""\.locals\s+(\d{1,2})""").matchEntire(lines.first().value)?.groupValues?.get(1)?.toInt()
             ?: invalid(line = lines.first().index + 1)
+        val directives = mutableListOf<IndexedValue<String>>()
         for ((index, line) in lines.drop(1)) atLine(index + 1) {
-            if (line.startsWith(':')) {
+            if (line.startsWith(".catch")) directives += IndexedValue(index, line)
+            else if (line.startsWith(':')) {
                 syntax(line.matches(Regex(":[A-Za-z_][A-Za-z0-9_]{0,63}")) &&
                     steps.size !in labels.values && labels.put(line, steps.size) == null, CodeFault.TARGET)
             } else {
@@ -85,31 +92,33 @@ internal class MethodLines(text: String) {
                 val op = parts.first()
                 val rest = parts.getOrNull(1)
                 val args = if (op.startsWith("invoke-")) listOf(rest.orEmpty()) else
-                    rest?.split(',', limit = if (op == "const-string") 2 else 4)?.map { it.trim() }.orEmpty()
+                    rest?.split(',', limit = when {
+                        op == "const-string" -> 2
+                        op.endsWith("-switch") -> 34
+                        else -> 4
+                    })?.map { it.trim() }.orEmpty()
                 steps += CodeStep(index + 1, op, args)
             }
         }
-        if (steps.isEmpty() || steps.size in labels.values) invalid(CodeFault.TARGET, lines.last().index + 1)
+        catches = handlers(directives)
+        if (steps.isEmpty() || (steps.size in labels.values && catches.none { it.end == steps.size })) invalid(CodeFault.TARGET, lines.last().index + 1)
     }
 
     fun render(): String = buildString {
         append(".locals $locals")
-        val targets = steps.mapNotNull { it.target }.toSet()
+        val targets = steps.flatMap { step -> listOfNotNull(step.target) + step.cases.map { it.second } }.toMutableSet()
+        for (h in catches) targets.addAll(listOf(h.start, h.end, h.target))
         for ((i, step) in steps.withIndex()) {
             if (i in targets) append("\n:L$i")
             append('\n').append(step.op)
-            val args = step.target?.let { step.args.dropLast(1) + ":L$it" } ?: step.args
+            val args = if (step.cases.isNotEmpty()) step.args.take(1) + step.cases.map { "${it.first}=:L${it.second}" }
+                else step.target?.let { step.args.dropLast(1) + ":L$it" } ?: step.args
             if (args.isNotEmpty()) append(' ').append(args.joinToString(", "))
         }
-    }
-
-    fun resolve(code: List<Instruction>): List<Instruction> {
-        val starts = code.runningFold(0) { pc, inst -> pc + inst.codeUnits }
-        syntax(starts.last() <= 64)
-        return code.mapIndexed { index, instruction ->
-            val step = steps[index]
-            val target = step.target ?: return@mapIndexed instruction
-            requireNotNull(step.branch)(starts[target] - starts[index])
+        if (steps.size in targets) append("\n:L${steps.size}")
+        for (h in catches) {
+            append(if (h.type == null) "\n.catchall" else "\n.catch ${h.type}")
+            append(" {:L${h.start} .. :L${h.end}} :L${h.target}")
         }
     }
 }
@@ -117,43 +126,63 @@ internal class MethodLines(text: String) {
 /** Worklist over instruction indices. A register is usable only if every incoming edge agrees.
  * The unknown value can be overwritten, never consumed. Back edges may invalidate an earlier use. */
 internal fun MethodLines.verifyFlow(inputs: List<String>) {
+    val handlers = catches.map { it.target }.toSet()
+    val exceptional = steps.mapIndexed { i, step ->
+        if (!step.canThrow) emptyList() else catches.filter { i in it.start until it.end }.map { it.target }.distinct()
+    }
     val edges = steps.mapIndexed { i, step ->
         atLine(step.line) {
-            val branch = step.target
-            if (branch != null) syntax(branch in steps.indices && branch != i &&
-                !steps[branch].op.startsWith("move-result"), CodeFault.TARGET)
+            if (step.op == "move-exception") syntax(i in handlers, CodeFault.HANDLER)
+            val branches = listOfNotNull(step.target) + step.cases.map { it.second }
+            for (target in branches) syntax(target in steps.indices && target != i &&
+                !steps[target].op.startsWith("move-result"), CodeFault.TARGET)
             val next = if (step.returns || step.op.startsWith("goto")) null else i + 1
             syntax(next == null || next in steps.indices, CodeFault.FLOW)
-            listOfNotNull(branch, next).distinct()
+            val normal = (branches + listOfNotNull(next)).distinct()
+            syntax(normal.none { it in handlers }, CodeFault.HANDLER)
+            normal
         }
     }
+    for (h in catches) if ((h.start until h.end).none { steps[it].canThrow })
+        invalid(CodeFault.HANDLER, steps[h.start].line)
+
     val state = arrayOfNulls<List<String>>(steps.size)
     state[0] = List(locals) { "" } + inputs
     val queue = ArrayDeque<Int>()
     queue.add(0)
+    fun propagate(next: Int, types: List<String>) {
+        val old = state[next]
+        val merged = old?.mapIndexed { n, t -> mergeType(t, types[n]) } ?: types
+        if (old != merged) {
+            state[next] = merged
+            queue.add(next)
+        }
+    }
     while (queue.isNotEmpty()) {
         val i = queue.removeFirst()
         val step = steps[i]
-        val types = requireNotNull(state[i]).toMutableList()
+        val incoming = requireNotNull(state[i])
+        val types = incoming.toMutableList()
         atLine(step.line) {
             for ((id, expected) in step.reads) {
                 val actual = types[id]
-                val matches = if (expected == "comparable") (actual == "I" || actual == STRING_TYPE) &&
-                    actual == types[step.reads.first().first] else actual == expected
-                syntax(matches, CodeFault.TYPE)
+                when {
+                    expected.wide() -> syntax(actual.wide() && (expected == actual || expected == "W" || actual == "W") &&
+                        types.getOrNull(id + 1) == HIGH, CodeFault.WIDE)
+                    expected == "comparable" -> syntax((actual == "I" || actual == STRING_TYPE) &&
+                        actual == types[step.reads.first().first], CodeFault.TYPE)
+                    else -> syntax(actual == expected, CodeFault.TYPE)
+                }
+            }
+            step.write?.let { (id, type) ->
+                val value = if (step.op == "move-wide") incoming[step.reads.single().first] else type
+                types.assign(id, value)
             }
         }
-        step.write?.let { (id, type) -> types[id] = type }
-        for (next in edges[i]) {
-            val old = state[next]
-            val merged = old?.mapIndexed { n, t -> if (t == types[n]) t else "" } ?: types
-            if (old != merged) {
-                state[next] = merged
-                queue.add(next)
-            }
-        }
+        for (next in edges[i]) propagate(next, types)
+        // A throwing instruction has not written its destination on the exceptional path.
+        for (next in exceptional[i]) propagate(next, incoming)
     }
-    // Reject dead instructions and closed components without any path to a return.
     val exits = BooleanArray(steps.size) { steps[it].returns }
     repeat(steps.size) {
         for (i in steps.indices.reversed()) if (edges[i].any { exits[it] }) exits[i] = true

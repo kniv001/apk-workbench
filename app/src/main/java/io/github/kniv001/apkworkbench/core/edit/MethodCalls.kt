@@ -13,25 +13,28 @@ internal class Declaration(val owner: String, val classFlags: Int, val member: D
     val shape get() = MethodShape.of(member.signature, member.access)
 }
 
-/** A method ID is local to this one DEX. Unresolved imports, interface dispatch, constructors,
- * abstract and native targets are deliberately outside the callable set. */
-internal class Declarations {
-    private val byId = mutableMapOf<Int, Declaration>()
+/** Local and imported declarations are distinct. Only the caller's DEX defines editable targets. */
+internal class Declarations(private val peers: PeerMethods? = null) {
+    private val owners = mutableSetOf<String>()
     private val byName = mutableMapOf<String, Declaration>()
 
     fun add(detail: DexDetail) {
+        requireMethod(owners.add(detail.owner.descriptor))
         for (member in detail.members) {
             if (!member.method) continue
             val entry = Declaration(detail.owner.descriptor, detail.access, member)
-            requireMethod(byId.put(member.index, entry) == null && byName.put(entry.symbol, entry) == null)
+            requireMethod(byName.put(entry.symbol, entry) == null)
         }
     }
 
-    fun symbol(id: Int): String = byId[id]?.symbol ?: throw EditFailure(EditIssue.METHOD)
     fun declaration(key: String) = byName[key.removePrefix("dex:")] ?: throw EditFailure(EditIssue.METHOD)
 
     fun call(caller: Declaration, symbol: String, kind: String): MethodShape {
-        val dest = byName[symbol] ?: invalid(CodeFault.CALL)
+        val owner = symbol.substringBefore("->")
+        val dest = if (owner == caller.owner) byName[symbol] else {
+            val foreign = peers?.find(symbol, owner in owners)
+            byName[symbol] ?: foreign
+        } ?: invalid(CodeFault.CALL)
         val flags = dest.member.access
         val sameClass = dest.owner == caller.owner
         val static = flags and 8 != 0
@@ -69,8 +72,14 @@ internal fun CodeStep.invoke(
         }
         else -> raw.split(',').map { address(it.trim()) }
     }
-    syntax(regs.size == shape.inputs.size && (range || regs.size <= 5), CodeFault.CALL)
-    for ((i, id) in regs.withIndex()) reads += id to shape.inputs[i]
+    syntax(regs.size == shape.words.size && (range || regs.size <= 5), CodeFault.CALL)
+    argumentWords = regs.size
+    var slot = 0
+    for (type in shape.inputs) {
+        val low = regs[slot++]
+        if (type.wide()) syntax(regs[slot++] == low + 1, CodeFault.WIDE)
+        reads += low to type
+    }
     result = shape.result
     val target = ImmutableMethodReference(symbol.substringBefore("->"),
         symbol.substringAfter("->").substringBefore('('), shape.inputs.filterNot { it == "this" }, shape.result)

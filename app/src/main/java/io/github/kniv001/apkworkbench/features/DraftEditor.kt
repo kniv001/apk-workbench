@@ -128,6 +128,9 @@ internal fun ColumnScope.EditorBody(
             CodeFault.FLOW -> R.string.method_flow
             CodeFault.TYPE -> R.string.method_type
             CodeFault.CALL -> R.string.method_call
+            CodeFault.HANDLER -> R.string.method_handler
+            CodeFault.SWITCH -> R.string.method_switch
+            CodeFault.WIDE -> R.string.method_wide
             CodeFault.RESULT -> R.string.method_result
             CodeFault.FORMAT -> R.string.method_syntax
         }

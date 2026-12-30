@@ -64,10 +64,44 @@ return v0"""
 
     @Test fun editFlowDiagnoseRepairAndExport() = exercise(true)
 
-    private fun exercise(flow: Boolean) {
-        val prefix = if (flow) "flow" else "method"
-        val signature = if (flow) "choose(I)I" else "score(I)I"
-        val changed = if (flow) branching else linear
+    @Test fun editDispatchAndExport() = exercise(false, dispatch = true)
+
+    private val routing = """.locals 3
+packed-switch p0, 0=:divide, 1=:large, 2=:divide
+sparse-switch p0, -3=:small, 99=:ratio
+const-wide/16 v0, -5
+return-wide v0
+:small
+const-wide/16 v0, 16
+return-wide v0
+:large
+const-wide v0, 3000000000
+invoke-static {v0, v1}, Ldev/kniv001/workbench/dispatchprobe/Worker;->scale(J)J
+move-result-wide v0
+return-wide v0
+:ratio
+int-to-double v0, p0
+invoke-static/range {v0 .. v1}, Ldev/kniv001/workbench/dispatchprobe/Worker;->scale(D)D
+move-result-wide v0
+double-to-long v0, v0
+return-wide v0
+:divide
+int-to-long v0, p0
+:start
+invoke-static {v0, v1}, Ldev/kniv001/workbench/dispatchprobe/Worker;->split(J)J
+:end
+move-result-wide v0
+return-wide v0
+:recover
+move-exception v2
+const-wide/16 v0, -99
+return-wide v0
+.catch Ljava/lang/ArithmeticException; {:start .. :end} :recover"""
+
+    private fun exercise(flow: Boolean, dispatch: Boolean = false) {
+        val prefix = if (dispatch) "dispatch" else if (flow) "flow" else "method"
+        val signature = if (dispatch) "route(I)J" else if (flow) "choose(I)I" else "score(I)I"
+        val changed = if (dispatch) routing else if (flow) branching else linear
         val key = methodKey("Ldev/kniv001/workbench/${prefix}probe/Calculator;", signature)
         val id = prefix + "-" + UUID.randomUUID()
         val project = Project(id, "apk:method-fixture")
@@ -85,6 +119,11 @@ return v0"""
             ReadWorkspace.browse(project, source, ApkSource.LIMITS).workspace.use { ws ->
                 val entry = ws.snapshot.entries.single { it.ref.path == "apk/classes2.dex" }
                 val editor = Editing(ws, db)
+                if (dispatch) ZipFile(original).use { zip ->
+                    val leaf = readMethods(zip.part("classes2.dex"), setOf(key), peers = PeerMethods(zip, entry.ref.path))
+                    assertTrue(leaf.getValue(key).text.contains("int-to-long"))
+                    leaf.getValue(key).assemble(changed)
+                }
                 compose.runOnUiThread {
                     compose.activity.setContent {
                         val scope = rememberCoroutineScope()
@@ -108,12 +147,13 @@ return v0"""
                 compose.onNodeWithTag("dexMembers").performScrollToNode(hasText(signature))
                 compose.onNodeWithText(signature).performClick()
                 tap("editMethod")
-                await(hasTestTag("fileContent") and hasText(if (flow) "invoke-static" else "add-int/lit8", substring = true))
-                if (flow) {
-                    val invalid = branching.replace("goto :end", "goto :absent")
+                await(hasTestTag("fileContent") and hasText(if (dispatch) "int-to-long" else if (flow) "invoke-static" else "add-int/lit8", substring = true))
+                if (flow || dispatch) {
+                    val invalid = if (dispatch) routing.replace("1=:large", "0=:large")
+                        else branching.replace("goto :end", "goto :absent")
                     compose.onNodeWithTag("fileContent").performTextReplacement(invalid)
                     tap("saveEdit")
-                    await(hasTestTag("methodDiagnostic") and hasText("5", substring = true))
+                    await(hasTestTag("methodDiagnostic") and hasText(if (dispatch) "2" else "5", substring = true))
                     capture("invalid", prefix)
                     val rejected = editor.load()
                     assertEquals(0, rejected.head.version)
@@ -159,8 +199,12 @@ return v0"""
                 assertEquals(receipt.signed, verifyCandidate(original, signed, book.compiled, signed = true))
                 verifySignature(signed, review.certificate)
                 ZipFile(signed).use {
-                    val expected = if (flow) changed.replace(":low", ":L4").replace(":end", ":L5") else changed
-                    assertEquals(expected, readMethods(it.part("classes2.dex"), setOf(key), rewritten = true).getValue(key).text)
+                    val expected = ZipFile(original).use { sourceZip ->
+                        readMethods(sourceZip.part("classes2.dex"), setOf(key), peers = PeerMethods(sourceZip, entry.ref.path))
+                            .getValue(key).assemble(changed).text
+                    }
+                    assertEquals(expected, readMethods(it.part("classes2.dex"), setOf(key), rewritten = true,
+                        peers = PeerMethods(it, entry.ref.path)).getValue(key).text)
                 }
                 assertEquals(sha, digest(original.readBytes()))
             }
