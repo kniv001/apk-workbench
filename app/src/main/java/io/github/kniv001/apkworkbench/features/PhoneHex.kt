@@ -12,13 +12,11 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -28,52 +26,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.kniv001.apkworkbench.R
-import io.github.kniv001.apkworkbench.core.workspace.Entry
-
-
-@Composable
-internal fun QuickFiles(
-    entries: List<Entry>,
-    current: Entry,
-    scroll: LazyListState,
-    onSelect: (Entry) -> Unit,
-    onOpenWith: (Entry) -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxSize().background(colors.surface).testTag("quickFiles")) {
-        Text(
-            stringResource(R.string.files, entries.size), Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,
-        )
-        LazyColumn(state = scroll) {
-            items(entries, key = { it.ref.path }) { entry ->
-                val path = entry.ref.path
-                val active = current == entry
-                FileMenuAnchor(
-                    path = path, onClick = { onSelect(entry) }, onOpenWith = { onOpenWith(entry) },
-                    modifier = Modifier.fillMaxWidth().testTag("quick:$path").semantics { this.selected = active }
-                        .background(if (active) colors.surfaceContainerHigh else Color.Transparent),
-                ) {
-                    Column(Modifier.padding(horizontal = 10.dp, vertical = 9.dp)) {
-                        Text(
-                            path.substringAfterLast('/'), style = MaterialTheme.typography.bodySmall,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            path.substringBeforeLast('/', "/"), style = MaterialTheme.typography.labelSmall,
-                            color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
 
 /** One scrollable table. The character column gives up its space when the file list slides in. */
 @Composable

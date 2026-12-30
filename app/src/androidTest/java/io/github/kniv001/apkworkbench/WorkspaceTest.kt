@@ -30,6 +30,14 @@ class WorkspaceTest {
         await(hasTestTag("openWithDialog"))
     }
 
+    private fun openSiblingFolder(folder: String) {
+        compose.onNodeWithTag("quickUp").performClick()
+        compose.onNodeWithTag("quickPath").assertTextEquals("./")
+        compose.onNodeWithTag("quickUp").assertDoesNotExist()
+        compose.onNodeWithTag("quickFolder:$folder").performClick()
+        compose.onNodeWithTag("quickPath").assertTextEquals("./$folder")
+    }
+
     private fun seekToEnd() {
         compose.onNodeWithTag("seek").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) {
             it(1f)
@@ -80,6 +88,67 @@ class WorkspaceTest {
     }
 
     @Test
+    fun sidebarStaysScopedToOneDirectoryAndKeepsPreviewAndBrowserIndependent() {
+        val app = compose.activity.application
+        fun tap(tag: String) = compose.onNodeWithTag(tag).performClick()
+        compose.onNodeWithText(app.getString(R.string.try_sample)).performClick()
+        await(hasTestTag("browseStructure"))
+        tap("browseStructure")
+        await(hasTestTag("browseFiles"))
+        tap("browseFiles")
+        await(hasTestTag("snapshot"))
+        val phone = present(hasTestTag("pane:0"))
+        if (phone) tap("folder:0:notes")
+        tap("entry:config/palette.json")
+        await(hasText("ocean", substring = true))
+        if (phone) tap("toggleFiles")
+        compose.onNodeWithTag("quickPath").assertTextEquals("./config")
+        compose.onNodeWithTag("quick:config/palette.json").assertIsSelected()
+        compose.onNodeWithTag("quick:notes/locations.csv").assertDoesNotExist()
+        openSiblingFolder("notes")
+        compose.onNodeWithTag("quick:config/palette.json").assertDoesNotExist()
+        compose.activityRule.scenario.recreate()
+        await(hasTestTag("quickFiles"))
+        compose.onNodeWithTag("quickPath").assertTextEquals("./notes")
+        compose.onNodeWithTag("fileContent").assertTextContains("ocean", substring = true)
+        tap("quick:notes/locations.csv")
+        await(hasText("Fuzhou", substring = true))
+        compose.onNodeWithTag("quick:notes/locations.csv").assertIsSelected()
+        if (phone) {
+            tap("quickUp")
+            tap("toggleFiles")
+            tap("toggleFiles")
+            compose.onNodeWithTag("quickPath").assertTextEquals("./notes")
+            compose.onNodeWithTag("quick:notes/locations.csv").assertIsSelected()
+            tap("toggleFiles")
+            compose.onNodeWithContentDescription(app.getString(R.string.back_files)).performClick()
+            compose.onNodeWithTag("pane:0").assertTextEquals("./notes")
+            compose.onNodeWithTag("entry:config/palette.json").assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun sidebarUsesOnlyFoldersFromTheCurrentStructureGroup() {
+        val app = compose.activity.application
+        fun tap(tag: String) = compose.onNodeWithTag(tag).performClick()
+        compose.onNodeWithText(app.getString(R.string.try_sample)).performClick()
+        await(hasTestTag("browseStructure"))
+        tap("browseStructure")
+        await(hasTestTag("node:area:CONFIG"))
+        tap("node:area:CONFIG")
+        tap("relatedFiles")
+        await(hasTestTag("entry:config/palette.json"))
+        tap("entry:config/palette.json")
+        await(hasText("ocean", substring = true))
+        if (present(hasTestTag("toggleFiles"))) tap("toggleFiles")
+        tap("quickUp")
+        compose.onNodeWithTag("quickPath").assertTextEquals("./")
+        compose.onNodeWithTag("quickFolder:config").assertIsDisplayed()
+        compose.onNodeWithTag("quickFolder:tiles").assertDoesNotExist()
+        compose.onNodeWithTag("quickFolder:notes").assertDoesNotExist()
+    }
+
+    @Test
     fun longPressTargetsTheRequestedFileWithoutSwitchingUntilConfirmed() {
         val app = compose.activity.application
         compose.onNodeWithText(app.getString(R.string.try_sample)).performClick()
@@ -97,10 +166,14 @@ class WorkspaceTest {
         compose.onNodeWithTag("fileMenu").assertDoesNotExist()
         if (present(hasTestTag("toggleFiles"))) {
             compose.onNodeWithTag("toggleFiles").performClick()
+            compose.onNodeWithTag("quick:config/palette.json").assertIsSelected()
+            openSiblingFolder("notes")
             openWithFromMenu("quick:notes/locations.csv")
             compose.onNodeWithText("notes/locations.csv").assertIsDisplayed()
             compose.onNodeWithText(app.getString(R.string.cancel)).performClick()
-            compose.onNodeWithTag("quick:config/palette.json").assertIsSelected()
+            compose.onNodeWithTag("quickPath").assertTextEquals("./notes")
+            compose.onNodeWithTag("quick:notes/locations.csv").assertIsNotSelected()
+            compose.onNode(hasText("palette.json") and hasAnyAncestor(hasTestTag("fileTitle"))).assertIsDisplayed()
             compose.onNodeWithTag("fileContent").assertTextContains("ocean", substring = true)
             openWithFromMenu("quick:notes/locations.csv")
             compose.onNodeWithTag("viewer:HEX").performClick()
@@ -218,11 +291,15 @@ class WorkspaceTest {
         compose.onNodeWithTag("hexGrid").assertDoesNotExist()
         if (present(hasTestTag("toggleFiles"))) {
             compose.onNodeWithTag("toggleFiles").performClick()
+            openSiblingFolder("config")
             compose.onNodeWithTag("quick:config/palette.json").performClick()
             await(hasText("ocean", substring = true))
+            openSiblingFolder("tiles")
             compose.onNodeWithTag("quick:tiles/preview.bin").performClick()
             await(hasTestTag("openWithDialog"))
             compose.onNodeWithText(app.getString(R.string.cancel)).performClick()
+            compose.onNodeWithTag("quick:tiles/preview.bin").assertIsNotSelected()
+            openSiblingFolder("config")
             compose.onNodeWithTag("quick:config/palette.json").assertIsSelected()
             compose.onNodeWithTag("fileContent").assertTextContains("ocean", substring = true)
         }
@@ -298,13 +375,16 @@ class WorkspaceTest {
         row().assertIsSelected()
 
         compose.onNodeWithTag("toggleFiles").performClick()
+        openSiblingFolder("config")
         compose.onNodeWithTag("quick:config/palette.json").performClick()
         await(hasTestTag("fileContent"))
         compose.onNodeWithTag("fileContent").assertTextContains("ocean", substring = true)
         compose.onNodeWithTag("quick:config/palette.json").assertIsSelected()
+        openSiblingFolder("notes")
         compose.onNodeWithTag("quick:notes/locations.csv").performClick()
         await(hasText("Fuzhou", substring = true))
         compose.onNodeWithTag("quick:notes/locations.csv").assertIsSelected()
+        openSiblingFolder("tiles")
         compose.onNodeWithTag("quick:tiles/preview.bin").performClick()
         await(hasTestTag("openWithDialog"))
         compose.onNodeWithTag("viewer:HEX").performClick()

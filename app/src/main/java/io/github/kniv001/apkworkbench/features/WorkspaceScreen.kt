@@ -62,9 +62,10 @@ internal fun WorkspaceScreen(
         // A scroll must not reset the file-specific comparison.
         var comparing by rememberSaveable(selected?.ref, view?.viewer) { mutableStateOf(false) }
         var showFiles by rememberSaveable(selected?.ref, view?.viewer) { mutableStateOf(false) }
-        // The phone file list belongs to the workspace, not the selected file.
+        // Navigation belongs to the workspace, outside the per-file preview state.
         var quickOpen by rememberSaveable(snapshot.id, filterKey) { mutableStateOf(false) }
-        val quickScroll = rememberLazyListState()
+        var folder by rememberSaveable(snapshot.id, filterKey) { mutableStateOf<String?>(null) }
+        val sidebarPositions = key(snapshot.id, filterKey) { rememberSaveableStateHolder() }
         val fileScroll = rememberLazyListState()
         val views = key(snapshot.id) { rememberSaveableStateHolder() }
         val openFile: (Entry) -> Unit = { onSelect(it, null) }
@@ -119,11 +120,14 @@ internal fun WorkspaceScreen(
                             )
                         }
                         Box(Modifier.weight(1f)) {
-                            Files(
-                                snapshot, selected?.ref?.path, fileScroll,
-                                onCollapse = if (comparing) ({ showFiles = false }) else null,
-                                onSelect = openFile, onOpenWith = showOpenWith,
-                            )
+                            if (selected != null && view.inDetail) {
+                                FileSidebar(
+                                    snapshot, folder, selected, sidebarPositions, { folder = it }, openFile, showOpenWith,
+                                    onCollapse = if (comparing) ({ showFiles = false }) else null,
+                                )
+                            } else {
+                                Files(snapshot, selected?.ref?.path, fileScroll, openFile, showOpenWith)
+                            }
                         }
                         Row(
                             Modifier.padding(horizontal = 10.dp).heightIn(min = 52.dp),
@@ -157,16 +161,11 @@ internal fun WorkspaceScreen(
                         onOpenWith = { showOpenWith(selected) },
                         quickFilesOpen = !wide && quickOpen,
                         onToggleFiles = {
-                            if (!quickOpen) {
-                                val index = snapshot.entries.indexOf(selected)
-                                if (quickScroll.layoutInfo.visibleItemsInfo.none { it.index == index }) {
-                                    quickScroll.requestScrollToItem((index - 2).coerceAtLeast(0))
-                                }
-                            }
+                            if (!quickOpen) folder = null
                             quickOpen = !quickOpen
                         },
                         quickFiles = {
-                            QuickFiles(snapshot.entries, selected, quickScroll, openFile, showOpenWith)
+                            FileSidebar(snapshot, folder, selected, sidebarPositions, { folder = it }, openFile, showOpenWith)
                         },
                     )
                 }
@@ -202,23 +201,15 @@ private fun Files(
     snapshot: Snapshot,
     selected: String?,
     scroll: LazyListState,
-    onCollapse: (() -> Unit)?,
     onSelect: (Entry) -> Unit,
     onOpenWith: (Entry) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     Column {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                stringResource(R.string.files, snapshot.entries.size), Modifier.weight(1f).padding(10.dp),
-                style = MaterialTheme.typography.titleSmall, color = colors.onSurfaceVariant,
-            )
-            if (onCollapse != null) {
-                IconButton(onClick = onCollapse) {
-                    Icon(painterResource(R.drawable.ic_panel), stringResource(R.string.hide_files))
-                }
-            }
-        }
+        Text(
+            stringResource(R.string.files, snapshot.entries.size), Modifier.padding(10.dp),
+            style = MaterialTheme.typography.titleSmall, color = colors.onSurfaceVariant,
+        )
         if (snapshot.entries.isEmpty()) {
             Text(stringResource(R.string.empty_folder), Modifier.padding(10.dp))
         }

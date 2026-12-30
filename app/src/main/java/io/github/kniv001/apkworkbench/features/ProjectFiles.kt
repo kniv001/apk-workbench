@@ -7,11 +7,13 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
@@ -27,8 +29,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.kniv001.apkworkbench.R
 import io.github.kniv001.apkworkbench.core.workspace.*
+import kotlinx.coroutines.flow.first
 
 /** A virtual directory. Source paths are always relative and never start with '/'. */
 private const val ALL = "/"
@@ -169,10 +173,7 @@ private fun BrowserPane(
                             FolderLine("..", Modifier.testTag("up:$id")) { navigate(path.parent()) }
                         }
                     }
-                    items(listing.folders, key = { it }) { folder ->
-                        FolderLine(folder.leaf(), Modifier.testTag("folder:$id:$folder")) { navigate(folder) }
-                    }
-                    items(listing.files, key = { it.ref.path }) { entry ->
+                    directoryRows(listing, "folder:$id", navigate) { entry ->
                         val name = entry.ref.path
                         val tag = if (id == 1) "entry:$name" else "tree:$name"
                         val selected = selectedFile == name
@@ -185,11 +186,110 @@ private fun BrowserPane(
                             FileLine(name.leaf(), humanSize(entry.size) + info)
                         }
                     }
-                    if (listing.folders.isEmpty() && listing.files.isEmpty()) {
-                        item { Text(stringResource(R.string.empty_folder), Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall) }
+                }
+            }
+        }
+    }
+}
+
+private fun LazyListScope.directoryRows(
+    listing: Listing,
+    folderTag: String,
+    navigate: (String) -> Unit,
+    file: @Composable (Entry) -> Unit,
+) {
+    items(listing.folders, key = { it }) { folder ->
+        FolderLine(folder.leaf(), Modifier.testTag("$folderTag:$folder")) { navigate(folder) }
+    }
+    items(listing.files, key = { it.ref.path }) { file(it) }
+    if (listing.folders.isEmpty() && listing.files.isEmpty()) {
+        item {
+            Text(stringResource(R.string.empty_folder), Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+internal fun FileSidebar(
+    snapshot: Snapshot,
+    folder: String?,
+    current: Entry,
+    positions: SaveableStateHolder,
+    navigate: (String) -> Unit,
+    onSelect: (Entry) -> Unit,
+    onOpenWith: (Entry) -> Unit,
+    onCollapse: (() -> Unit)? = null,
+) {
+    val colors = MaterialTheme.colorScheme
+    val path = folder ?: current.ref.path.parent()
+    val listing = remember(snapshot, path) { Listing(snapshot, path) }
+    val accent = selectionColor()
+    Column(Modifier.fillMaxSize().background(colors.surface).testTag("quickFiles")) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(start = 6.dp, end = 3.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(painterResource(R.drawable.ic_folder), null, Modifier.size(14.dp), accent)
+            Text(
+                "./$path", Modifier.weight(1f).testTag("quickPath"), color = accent,
+                style = MaterialTheme.typography.labelMedium, letterSpacing = 0.sp,
+                maxLines = 1, overflow = TextOverflow.StartEllipsis,
+            )
+            if (onCollapse != null) {
+                IconButton(onClick = onCollapse) {
+                    Icon(painterResource(R.drawable.ic_panel), stringResource(R.string.hide_files))
+                }
+            }
+        }
+        HorizontalDivider(color = accent)
+        // Keep the way up visible even when opening near the end of a large directory.
+        if (path.isNotEmpty()) {
+            FolderLine("..", Modifier.testTag("quickUp")) { navigate(path.parent()) }
+        }
+        positions.SaveableStateProvider(path) {
+            key(path) {
+                val scroll = rememberLazyListState()
+                // Reveal an off-screen selection once, without shifting visible siblings or folders.
+                LaunchedEffect(current, scroll) {
+                    if (path != current.ref.path.parent()) return@LaunchedEffect
+                    val layout = snapshotFlow { scroll.layoutInfo }.first { it.visibleItemsInfo.isNotEmpty() }
+                    val visible = layout.visibleItemsInfo.any {
+                        it.key == current.ref.path && it.offset >= 0 && it.offset + it.size <= layout.viewportEndOffset
+                    }
+                    if (!visible) {
+                        val index = listing.files.indexOf(current)
+                        if (index >= 0) scroll.scrollToItem(listing.folders.size + index, -layout.viewportSize.height / 4)
+                    }
+                }
+                LazyColumn(Modifier.fillMaxSize().testTag("quickListing"), state = scroll) {
+                    directoryRows(listing, "quickFolder", navigate) { entry ->
+                        SidebarFile(entry, current == entry, { onSelect(entry) }, { onOpenWith(entry) })
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SidebarFile(entry: Entry, active: Boolean, onSelect: () -> Unit, onOpenWith: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val accent = selectionColor()
+    val name = entry.ref.path
+    FileMenuAnchor(
+        path = name, onClick = onSelect, onOpenWith = onOpenWith,
+        modifier = Modifier.fillMaxWidth().testTag("quick:$name").semantics { selected = active }
+            .background(if (active) accent.copy(alpha = 0.12f) else Color.Transparent),
+    ) {
+        Box(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 9.dp, vertical = 6.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Text(
+                name.leaf(), style = MaterialTheme.typography.bodySmall,
+                color = if (active) accent else colors.onSurface,
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
