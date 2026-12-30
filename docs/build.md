@@ -45,6 +45,15 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - 文件引用限定文件范围。「引用类」再附带该文件的类定义序号，点会话标签可回到对应类。离线模式可以问「有哪些 DEX 类」或引用类后问「有哪些方法」。在线工具 `inspect_dex` 只在「只读文件」权限和范围内存在 DEX 时开放，按相对路径查询类或用 `class_index` 查询成员。每次最多检查 512 项、返回 16 条，可用 `next_offset` 续查。类序号用来定位，读取授权仍以文件为单位。
 - 构建时传入 `-PdexBrowser=false` 可关闭专用入口与 DEX 查询，保留文件索引和通用查看器。运行 `python scripts/dex_fixture.py` 可重建测试用的 `browse-probe.dex`。先运行 `python scripts/export_probe.py` 再生成 DEX 样本，会额外得到 `.gradle/dex-browser.apk`，包含未压缩、压缩和截断的 DEX，仅供静态浏览。
 
+### Smali 方法预览与后台缓存
+
+在有代码的类中点「Smali」，或打开指定方法的详情再点「Smali」。按方法显示签名、寄存器、指令、引用、分支、数据区和支持的异常处理，底部可切换当前类的上一方法和下一方法。已提交的方法显示相应版本的编辑正文。未保存的草稿留在编辑器中。
+
+- 只生成当前方法的只读预览。单节最多 16,384 个 16 位代码单元、256 KiB UTF-8，单个字符串最多 65,536 个 UTF-16 单元。沿用 DEX 读取、引用和异常表预算。暂不展开注解、调试行号、动态调用点等信息。无法生成时仍可查看方法详情里的原始代码单元。编辑、预检与候选复读各自读取原件，不依赖预览结果。
+- 应用缓存目录中的 `smali-sections.db` 按项目快照、条目路径与大小、已提交版本、渲染器版本、类和方法编号区分内容。每节单独压缩，读取时检查长度、解压完成状态和 CRC，坏节按需重建。命中仍核对工作区快照。限制为 8,192 节、32 MiB 压缩负载，数据库页、索引和日志另计。淘汰时优先回收用户未打开的预生成结果。
+- 「缓存此 DEX」启动一个进程内任务。关闭预览后可继续浏览，回到 Smali 可查看进度、暂停或继续。每完成一个类写一次断点，最多保留 64 个断点。中途暂停后从未完成的类继续，已落盘的方法可复用。「清除进度」只清断点。完成后会报告跳过的项数，缓存仍可能按容量被淘汰。
+- 关闭工作区或系统回收进程后，重新打开同一版本的 DEX，手动点「继续」。系统清理应用缓存也会清掉断点，届时可重新生成。移除项目时清理对应缓存和进度。
+
 ## DEX 方法编辑
 
 1. 导入自有的单个 APK，打开 `./apk/classes.dex` 或 `classes2.dex` 等根目录 DEX。进入类，点有代码的方法，再点「编辑方法」。目标由文件路径、类描述符、方法名、参数和返回类型共同确定。代码偏移只用于查看原件。
@@ -95,6 +104,25 @@ foreach ($variant in 'stored','compressed','stored-mixed','compressed-mixed') {
 每组重新挂载 3 次，保留系统页缓存。`first` 为首批 16 个类，`target` 为切回并定位一个方法，`repeat` 为重复定位 20 次，`random` 为 96 次随机类及指令读取，`alternate` 和 `revisit` 为相同顺序的 96 次跨 DEX 4 KiB 读取，`tail` 检查末尾映射表，`rebuild` 验证回收后能重建。每次读之前重新创建解码器或请求工作区窗口。挂载、界面渲染和文件选择耗时不计入首批类读取。
 
 `us` 是阶段总微秒，`median` 和 `p95` 是本轮单次请求的微秒数。`archive`、`inflated`、`window`、`mapped`、`reused` 分别计原包读取、解压输出、工作区新加载、映射提供、复用私有文件的逻辑字节数。它们可能重叠，均无法直接换算成物理磁盘 I/O。`disk` 计当前有效临时内容，`resident` 计工作区缓存数据。堆和进程 PSS 记录起始和采样峰值（KiB），约 10 ms 采样一次，包含阶段首尾，可能漏掉短峰值。
+
+#### MuMu 分节缓存复现
+
+使用上一节的四组样本，把循环内的两条测试和取数命令替换为以下命令。最后保留 `compressed-mixed` 样本，运行额外的手机界面测试。
+
+```powershell
+# 循环内
+adb -s $serial shell am instrument -w -e dexProbe smali -e class "$pkg.LargeDexTest" "$pkg.test/androidx.test.runner.AndroidJUnitRunner"
+adb -s $serial exec-out run-as $pkg cat cache/smali-stats.txt | Set-Content ".gradle/large-dex/smali-$variant.txt" -Encoding utf8
+
+# 循环后
+adb -s $serial shell am instrument -w -e smaliUi true -e class "$pkg.SmaliTest" "$pkg.test/androidx.test.runner.AndroidJUnitRunner"
+```
+
+每种打包方式测试 3 轮。预取方法定位符后关闭原挂载，每轮重建工作区与空分节库。计时从请求方法到返回文本，包含快照核对、必要的解压和磁盘读写，不含挂载、定位符准备及排版。保留操作系统页缓存。
+
+- `first` 首次生成，`repeat` 原位重复 20 次，`random` 以固定种子跳转 96 个新方法。`uncachedRepeat` 和 `uncachedRandom` 在原有 DEX 页缓存基础上绕过 Smali 库，核对相同顺序的文本散列。
+- 关闭分节库并释放工作区窗口与临时映射，重建控制器后执行 `reopen` 和 `revisit`。检查命中次数，且工作区窗口、归档与解压量均不增长。`disk` 指分节库、WAL 和共享内存文件的总字节数。`heap` 和 `pss` 分别为进程 Java 堆及 PSS 的起始值与约 10 ms 采样峰值，单位 KiB。
+- 末轮在第 10 个类后请求暂停，检查进度保持不变，关闭分节库、重建控制器并恢复。小样本测试清除断点，混合样本继续至扫描完成。`workerFrom` 记录恢复后开始采样的类位置，`packed` 是保留的压缩负载字节数，`afterWorker` 复查前台用过的 96 节。
 
 #### MuMu 编辑复现
 

@@ -7,6 +7,8 @@ import io.github.kniv001.apkworkbench.ai.GoProvider
 import io.github.kniv001.apkworkbench.data.GoKeyStore
 import io.github.kniv001.apkworkbench.data.EditDatabase
 import io.github.kniv001.apkworkbench.data.SessionDatabase
+import io.github.kniv001.apkworkbench.data.SmaliStore
+import io.github.kniv001.apkworkbench.data.SmaliTasks
 import io.github.kniv001.apkworkbench.BuildConfig
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -50,6 +52,8 @@ private fun Problem.entryOnly() = this in setOf(
 internal class ProjectsModel(application: Application) : AndroidViewModel(application) {
     private val store = ProjectStore(application)
     private val edits = EditDatabase(application)
+    private val sections = SmaliStore(application)
+    val smali = SmaliTasks(sections, viewModelScope)
     private val writes = Mutex()
     fun editHost(workspace: ReadWorkspace) = EditHost(workspace, edits, viewModelScope, writes)
     val chat = ChatController(
@@ -124,6 +128,7 @@ internal class ProjectsModel(application: Application) : AndroidViewModel(applic
             edits.forget(project.id)
             io.github.kniv001.apkworkbench.data.ProjectSigner(getApplication(), project.id).forget()
         }
+        smali.forget(project.id)
         chat.forget(project.id)
         store.forget(project)
         it.copy(recent = store.recent())
@@ -136,6 +141,7 @@ internal class ProjectsModel(application: Application) : AndroidViewModel(applic
 
     fun close() {
         task?.cancel()
+        smali.pause()
         chat.attach(null)
         current.value.workspace?.close()
         current.value = WorkbenchState(recent = current.value.recent)
@@ -154,6 +160,7 @@ internal class ProjectsModel(application: Application) : AndroidViewModel(applic
                 val next = withContext(Dispatchers.IO) { serial.withLock { operation(previous) } }
                 if (previous.workspace !== next.workspace) {
                     chat.attach(next.workspace)
+                    smali.pause()
                     previous.workspace?.close()
                 }
                 current.value = next
@@ -171,6 +178,7 @@ internal class ProjectsModel(application: Application) : AndroidViewModel(applic
                     current.value = previous.copy(problem = problem, request = null)
                 } else {
                     chat.attach(null)
+                    smali.pause()
                     previous.workspace?.close()
                     current.value = WorkbenchState(recent = previous.recent, problem = problem,
                         problemSource = (error as? ApkOpenFailure)?.title,
@@ -181,6 +189,8 @@ internal class ProjectsModel(application: Application) : AndroidViewModel(applic
     }
 
     override fun onCleared() {
+        smali.pause()
+        viewModelScope.coroutineContext[Job]?.invokeOnCompletion { sections.close() }
         chat.close()
         edits.close()
         current.value.workspace?.close()

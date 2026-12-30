@@ -206,7 +206,7 @@ internal class DexReader private constructor(
         dexCheck(s.isNotEmpty() && s.none { it.isISOControl() })
     }
 
-    private fun type(index: Int, objectOnly: Boolean = false, allowVoid: Boolean = false): String {
+    internal fun type(index: Int, objectOnly: Boolean = false, allowVoid: Boolean = false): String {
         val raw = name(uint(types.row(index)))
         val base = raw.dropWhile { it == '[' }
         dexCheck(raw.length - base.length <= 255 && (!objectOnly || raw == base))
@@ -255,7 +255,7 @@ internal class DexReader private constructor(
         return definitions[lo].takeIf { it >= 0 }
     }
 
-    private fun prototype(index: Int): String {
+    internal fun prototype(index: Int): String {
         val at = prototypes.row(index)
         val result = type(uint(at + 4), allowVoid = true)
         val args = typeList(uint(at + 8), false)
@@ -316,6 +316,11 @@ internal class DexReader private constructor(
         return members
     }
 
+    internal fun fieldSymbol(index: Int): String {
+        val row = fields.row(index)
+        return type(short(row), objectOnly = true) + "->" + name(uint(row + 4)) + ":" + type(short(row + 2))
+    }
+
     /** method_ids include external references. The index must be resolved in the caller's DEX. */
     fun methodSymbol(index: Int): String {
         val row = methods.row(index)
@@ -326,7 +331,7 @@ internal class DexReader private constructor(
     /** Re-read try_items and the referenced encoded_catch_handler_list without dexlib2. */
     fun catches(member: DexMember, body: DexBody): List<DexCatch> {
         if (body.tries == 0) return emptyList()
-        dexCheck(body.tries in 1..16 && body.units in 1..192)
+        dexCheck(body.tries in 1..16 && body.units in 1..SMALI_UNITS)
         var at = member.codeOffset + 16 + body.units * 2
         if (body.units % 2 != 0) {
             dexCheck(short(at) == 0)
@@ -375,12 +380,20 @@ internal class DexReader private constructor(
 
     fun body(member: DexMember, maxWords: Int = 64): DexBody {
         dexCheck(maxWords in 1..192)
+        return readBody(member, maxWords)
+    }
+
+    internal fun smaliBody(member: DexMember) = readBody(member, SMALI_UNITS).also {
+        dexCheck(it.units in 1..SMALI_UNITS, DexProblem.LIMIT)
+    }
+
+    private fun readBody(member: DexMember, maxWords: Int): DexBody {
         dexCheck(member.method && member.codeOffset != 0)
         val at = pointer(member.codeOffset, 4)
         val units = uint(at + 12)
         dexCheck(units <= (length - at - 16) / 2 && short(at) >= short(at + 2))
         return DexBody(short(at), short(at + 2), short(at + 4), units,
-            List(minOf(units, maxWords)) { short(at + 16 + it * 2) }, short(at + 6), uint(at + 8))
+            List(minOf(units, maxWords)) { if (it % 256 == 0) tick(); short(at + 16 + it * 2) }, short(at + 6), uint(at + 8))
     }
 
     fun verify() = verifySource()

@@ -2,6 +2,7 @@ package io.github.kniv001.apkworkbench.core.edit
 
 import io.github.kniv001.apkworkbench.core.workspace.Entry
 import io.github.kniv001.apkworkbench.core.workspace.ReadWorkspace
+import io.github.kniv001.apkworkbench.core.workspace.SnapshotId
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -31,6 +32,9 @@ internal fun validateText(text: String) {
 }
 
 internal data class EditScope(val project: String, val binding: String)
+internal fun SnapshotId.editScope() =
+    EditScope(projectId, digest((projectId + "\u0000" + sourceKey + "\u0000" + revision).toByteArray()))
+
 internal data class Head(val version: Int = 0, val epoch: Long = 0)
 internal data class Draft(
     val scope: EditScope, val number: Int, val revision: Int, val base: Head,
@@ -85,9 +89,7 @@ internal interface EditStore {
 
 internal class Editing(private val ws: ReadWorkspace, private val store: EditStore) {
     private val snapshot = ws.snapshot
-    private val scope = with(snapshot.id) {
-        EditScope(projectId, digest((projectId + "\u0000" + sourceKey + "\u0000" + revision).toByteArray()))
-    }
+    private val scope = snapshot.id.editScope()
     private val targets = snapshot.entries.filter { it.editable() }.associateBy { it.ref.path }
     val resources = CompiledEdits(ws)
     val paths get() = targets.keys

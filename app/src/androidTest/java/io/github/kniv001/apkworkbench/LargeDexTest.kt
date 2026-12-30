@@ -28,6 +28,7 @@ class LargeDexTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val app = instrumentation.targetContext
         val mode = InstrumentationRegistry.getArguments().getString("dexProbe")
+        if (mode == "smali") return measureSmali(app)
         if (mode == "access") return measureDexAccess(app)
         val probe = mode != null
         val file = if (probe) File(app.cacheDir, "dex-probe.apk")

@@ -17,4 +17,21 @@
     <string name="dex_field">字段</string>
     <string name="dex_map">文件大小　%2$d B\n类定义　%3$d\n字符串　%4$d\n映射表　%1$d 项\n\n已核对映射表与头部索引，未验证全部代码和文件摘要。</string>
     <string name="dex_chat">可查询文件和 DEX 类，引用类可查看声明的成员</string>
+    <string name="smali">Smali</string>
+    <string name="smali_start">缓存此 DEX</string>
+    <string name="smali_pause">暂停</string>
+    <string name="smali_pausing">暂停中…</string>
+    <string name="smali_resume">继续</string>
+    <string name="smali_done">扫描完成</string>
+    <string name="smali_failed">重试</string>
+    <string name="smali_cancel">清除进度</string>
+    <string name="smali_hit">磁盘命中</string>
+    <string name="smali_rendered">新生成</string>
+    <string name="smali_preview">未缓存</string>
+    <string name="smali_progress">%1$d/%2$d 类 · 跳过 %3$d 项</string>
+    <string name="smali_paused">已暂停 · 完成 %1$d 类 · 跳过 %2$d 项</string>
+    <string name="smali_other">正在缓存 %1$s</string>
+    <string name="smali_prev">上一方法</string>
+    <string name="smali_next">下一方法</string>
+    <string name="smali_unavailable">此方法暂不支持 Smali 预览，可在方法详情查看代码单元。</string>
 </resources>

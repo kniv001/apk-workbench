@@ -228,10 +228,16 @@ private fun DexMembers(
     }
     val result = loadDex(ws, entry, index, onFailure) { detail(index) }
     val item = result.result
+    val tasks = LocalSmali.current?.takeIf { host == null || book != null }
+    var preview by remember(entry, index, book) { mutableStateOf<DexMember?>(null) }
+    val methods = remember(item) { item?.members.orEmpty().filter { it.codeOffset > 0 } }
     Row(Modifier.fillMaxWidth().clickable(onClick = back).padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(stringResource(R.string.dex_up), color = selectionColor(), style = MaterialTheme.typography.labelLarge)
         Text(item?.owner?.name ?: "#$index", Modifier.weight(1f).padding(start = 12.dp).testTag("dexOwner"),
             style = MaterialTheme.typography.titleSmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        if (tasks != null && methods.isNotEmpty()) TextButton(onClick = {
+            preview = methods.firstOrNull { !it.signature.startsWith("<") } ?: methods.first()
+        }, modifier = Modifier.testTag("openSmali")) { Text(stringResource(R.string.smali)) }
         if (host != null && inbox != null) TextButton(onClick = inbox, modifier = Modifier.testTag("methodInbox")) {
             Text(stringResource(R.string.edit_open))
         }
@@ -239,6 +245,9 @@ private fun DexMembers(
     if (opening) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (item == null) return DexStatus(result.error, openWith)
     var query by rememberSaveable(index) { mutableStateOf("") }
+    preview?.let { member ->
+        if (tasks != null) SmaliPane(tasks, ws, entry, book, item.owner, methods, member, onFailure) { preview = null }
+    }
     val jni = LocalJni.current
     val target = jni?.target?.takeIf { it.path == entry.ref.path && it.dexClass == index }?.dexMethod
     var selected by remember(index, target) {
@@ -281,7 +290,10 @@ private fun DexMembers(
             "\n" + saved.text + "\n\n" + stringResource(R.string.method_original) + "\n" else ""
         DexPopup("#" + member.index, body.result?.let {
             item.owner.descriptor + "->" + member.signature + "\n\n" + display + "access_flags 0x" + member.access.toString(16) + "\n" + it
-        }, body.error, openWith, onEdit = if (host != null && body.result != null && member.codeOffset != 0 &&
+        }, body.error, openWith, onSmali = if (tasks != null && member.codeOffset != 0) ({
+            selected = null
+            preview = member
+        }) else null, onEdit = if (host != null && body.result != null && member.codeOffset != 0 &&
             !member.signature.startsWith("<") && !opening) ({
             selected = null
             opening = true
@@ -298,7 +310,7 @@ private fun DexMembers(
 
 @Composable
 private fun DexPopup(title: String, text: String?, error: DexProblem?, openWith: () -> Unit,
-    onJni: (() -> Unit)? = null, onEdit: (() -> Unit)? = null, close: () -> Unit,
+    onJni: (() -> Unit)? = null, onEdit: (() -> Unit)? = null, onSmali: (() -> Unit)? = null, close: () -> Unit,
 ) {
     AlertDialog(onDismissRequest = close, title = { Text(title) }, text = {
         if (text == null) DexStatus(error) { close(); openWith() }
@@ -306,6 +318,9 @@ private fun DexPopup(title: String, text: String?, error: DexProblem?, openWith:
             Text(text, Modifier.verticalScroll(rememberScrollState()), fontFamily = FontFamily.Monospace)
         }
     }, dismissButton = {
+        if (onSmali != null) TextButton(onClick = onSmali, modifier = Modifier.testTag("methodSmali")) {
+            Text(stringResource(R.string.smali))
+        }
         if (onEdit != null) TextButton(onClick = onEdit, modifier = Modifier.testTag("editMethod")) {
             Text(stringResource(R.string.method_edit))
         }

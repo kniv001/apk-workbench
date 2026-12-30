@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.testTag
 import io.github.kniv001.apkworkbench.core.objects.*
 import io.github.kniv001.apkworkbench.features.ChatScreen
 import io.github.kniv001.apkworkbench.features.LocalJni
+import io.github.kniv001.apkworkbench.features.LocalSmali
 import io.github.kniv001.apkworkbench.features.jniNavigation
 import io.github.kniv001.apkworkbench.features.EditsScreen
 import io.github.kniv001.apkworkbench.features.LocalFileDraft
@@ -70,6 +71,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) projects.smali.pause()
         projects.state.value.workspace?.trim()
     }
 
@@ -207,6 +209,7 @@ private fun Workbench(model: ProjectsModel) {
                             }
                             Box(Modifier.weight(1f)) {
                                 CompositionLocalProvider(
+                                    LocalSmali provides model.smali,
                                     LocalFileDraft provides { page = "edits" }, LocalEditHost provides editHost, LocalJni provides jni,
                                 ) {
                                     WorkspaceScreen(

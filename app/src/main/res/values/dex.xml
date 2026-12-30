@@ -17,4 +17,21 @@
     <string name="dex_field">Field</string>
     <string name="dex_map">Size · %2$d B\nClasses · %3$d\nStrings · %4$d\nMap entries · %1$d\n\nMap checked against header indexes. Code and file digest not fully verified.</string>
     <string name="dex_chat">Browse files and DEX classes, or cite a class to list its members</string>
+    <string name="smali">Smali</string>
+    <string name="smali_start">Cache DEX</string>
+    <string name="smali_pause">Pause</string>
+    <string name="smali_pausing">Pausing…</string>
+    <string name="smali_resume">Resume</string>
+    <string name="smali_done">Scan complete</string>
+    <string name="smali_failed">Retry</string>
+    <string name="smali_cancel">Discard progress</string>
+    <string name="smali_hit">Disk hit</string>
+    <string name="smali_rendered">Generated</string>
+    <string name="smali_preview">Uncached</string>
+    <string name="smali_progress">Classes %1$d/%2$d · Skipped %3$d</string>
+    <string name="smali_paused">Paused · Completed %1$d · Skipped %2$d</string>
+    <string name="smali_other">Caching %1$s</string>
+    <string name="smali_prev">Previous</string>
+    <string name="smali_next">Next</string>
+    <string name="smali_unavailable">No Smali preview for this method. See the code units in method details.</string>
 </resources>
