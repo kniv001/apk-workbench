@@ -1,6 +1,7 @@
 package io.github.kniv001.apkworkbench.core.edit
 
 import com.android.tools.smali.dexlib2.iface.*
+import com.android.tools.smali.dexlib2.immutable.ImmutableMethodImplementation
 import com.android.tools.smali.dexlib2.rewriter.*
 import com.android.tools.smali.dexlib2.writer.io.MemoryDataStore
 import com.android.tools.smali.dexlib2.writer.pool.DexPool
@@ -106,7 +107,7 @@ private fun <T> serialize(
         val file = File.createTempFile("dex-write-", ".tmp", folder)
         try {
             val store = LimitedDexStore(file)
-            try { DexPool.writeTo(store, source) } finally { store.close() }
+            try { writeSpooling(store, source, folder) } finally { store.close() }
             requireMethod(found == replacements.keys && file.length() in 112L..MAX_METHOD_DEX.toLong())
             MethodMeter.current.get()?.written += file.length()
             return file.inputStream().use { consume(it, file.length()) }
@@ -128,9 +129,11 @@ private fun <T> serialize(
 
 private fun ZipFile.scratch(size: Int) = if (size > MEMORY_DEX) File(name).absoluteFile.parentFile else null
 
+private data class Planned(val body: MethodPlan, val flags: Int)
+
 private fun plans(
     data: ByteArray, fields: List<Draft>, peers: PeerMethods, selected: Draft? = null, prior: String? = null,
-): Map<String, MethodPlan> {
+): Map<String, Planned> {
     val keys = fields.map { it.field }.toSet()
     requireMethod(fields.size == keys.size && fields.all { it.isMethod && it.path == fields.first().path })
     val baseline = readMethods(data, keys, peers = peers)
@@ -141,12 +144,12 @@ private fun plans(
             checkEdit(draft.before == (prior ?: leaf.text))
             checkEdit(plan.text != leaf.assemble(draft.before).text, EditIssue.UNCHANGED)
         }
-        draft.field to plan
+        draft.field to Planned(plan, leaf.flags)
     }
 }
 
-private fun rewrite(data: ByteArray, plan: Map<String, MethodPlan>, folder: File?): ByteArray =
-    serialize(RewriteDex(data), folder, plan.mapValues { it.value.code }) { stream, length ->
+private fun rewrite(data: ByteArray, plan: Map<String, Planned>, folder: File?): ByteArray =
+    serialize(RewriteDex(data), folder, plan.mapValues { it.value.body.code }) { stream, length ->
         ByteArray(length.toInt()).also { DataInputStream(stream).readFully(it) }
     }
 
@@ -155,49 +158,82 @@ internal fun ZipFile.writeMethods(path: String, fields: List<Draft>) = poolCheck
     rewrite(old, plans(old, fields, PeerMethods(this, path)), scratch(old.size))
 }
 
-private fun compareMethods(
-    old: ByteArray, actual: ByteArray, expected: Map<String, MethodPlan>, actualPeers: PeerMethods, folder: File?,
-) {
-    val observed = readMethods(actual, expected.keys, rewritten = true, peers = actualPeers)
-    requireMethod(observed.all { (key, leaf) -> leaf.text == expected.getValue(key).text })
-    requireMethod(old.copyOfRange(0, 8).contentEquals(actual.copyOfRange(0, 8)))
+private data class Baseline(
+    val normalized: String, val original: String, val restore: Map<String, MethodImplementation>,
+)
 
-    // Normalize both graphs with the original target bodies. Pool indices and code offsets can
-    // move, but all other methods (including branches, handlers and debug items) must survive.
+private fun normalized(dex: RewriteDex, folder: File?, replacements: Map<String, MethodImplementation> = emptyMap()) =
+    serialize(dex, folder, replacements) { input, length -> input.hashTo(expected = length) }
+
+// Retain only detached, selected implementations. A dex-backed method would pin the entire input.
+private fun baseline(old: ByteArray, expected: Map<String, Planned>, folder: File?): Baseline {
     val source = RewriteDex(old)
-    val result = RewriteDex(actual)
     val restore = mutableMapOf<String, MethodImplementation>()
     val targets = expected.keys.map { it.removePrefix("dex:").substringBefore("->") }.toSet()
     for (owner in source.classes) if (owner.type in targets) for (method in owner.methods) {
         val key = method.key()
         if (key !in expected) continue
-        requireMethod(restore.put(key, requireNotNull(method.implementation)) == null)
-        requireMethod(method.accessFlags == observed.getValue(key).flags)
+        val body = requireNotNull(method.implementation)
+        requireMethod(body.debugItems.asSequence().take(4097).count() <= 4096)
+        requireMethod(restore.put(key, requireNotNull(ImmutableMethodImplementation.of(body))) == null)
     }
     requireMethod(restore.keys == expected.keys)
-    // Digest each canonical stream separately. No second pair of normalized DEX arrays is retained.
-    fun normalized(dex: RewriteDex, replacements: Map<String, MethodImplementation> = emptyMap()) =
-        serialize(dex, folder, replacements) { input, length -> input.hashTo(expected = length) }
-    requireMethod(normalized(result, restore) == normalized(source))
-    // Reject hidden or unreferenced additions, noncanonical encodings and trailing bytes.
-    requireMethod(normalized(result) == digest(actual))
+    return Baseline(normalized(source, folder), digest(old), restore)
+}
+
+private data class Expected(
+    val magic: ByteArray, val plans: Map<String, Planned>, val baseline: Baseline?,
+) {
+    fun checkTargets(actual: ByteArray, peers: PeerMethods) {
+        requireMethod(magic.contentEquals(actual.copyOfRange(0, 8)))
+        val observed = readMethods(actual, plans.keys, rewritten = true, peers = peers)
+        for ((key, plan) in plans) {
+            val leaf = observed.getValue(key)
+            requireMethod(leaf.text == plan.body.text && leaf.flags == plan.flags)
+        }
+    }
+}
+
+private fun Baseline.checkGraph(actual: ByteArray, folder: File?): Boolean {
+    val result = RewriteDex(actual)
+    // Restoring original bodies must recover the entire graph, including unselected code and annotations.
+    requireMethod(normalized(result, folder, restore) == normalized)
+    val hash = digest(actual)
+    requireMethod(normalized(result, folder) == hash)
+    return hash != original
+}
+
+private fun ZipFile.expected(path: String, fields: List<Draft>, folder: File?): Expected {
+    val old = methodBytes(path)
+    val plan = plans(old, fields, PeerMethods(this, path))
+    return Expected(old.copyOf(8), plan, baseline(old, plan, folder))
 }
 
 internal fun verifyMethods(source: ZipFile, output: ZipFile, path: String, fields: List<Draft>) =
     poolCheck(EditIssue.CANDIDATE) {
-        val old = source.methodBytes(path)
+        val folder = source.scratch(maxOf(source.getEntry(path.drop(4)).size, output.getEntry(path.drop(4)).size).toInt())
+        val expected = source.expected(path, fields, folder)
         val actual = output.methodBytes(path)
-        val expected = plans(old, fields, PeerMethods(source, path))
-        compareMethods(old, actual, expected, PeerMethods(output, path), source.scratch(maxOf(old.size, actual.size)))
-        !actual.contentEquals(old)
+        expected.checkTargets(actual, PeerMethods(output, path))
+        requireNotNull(expected.baseline).checkGraph(actual, folder)
     }
+
+private fun ZipFile.dryRun(draft: Draft, fields: List<Draft>, prior: String?): Pair<Expected, ByteArray> {
+    val old = methodBytes(draft.path)
+    val plan = plans(old, fields, PeerMethods(this, draft.path), draft, prior)
+    val folder = scratch(old.size)
+    // For large files preflight reopens the rewritten targets. Full graph checks run on every
+    // independent candidate read, including before and after signing.
+    val before = if (folder == null) baseline(old, plan, null) else null
+    return Expected(old.copyOf(8), plan, before) to rewrite(old, plan, folder)
+}
 
 internal fun ZipFile.validateMethod(draft: Draft, next: List<Draft>, prior: String?) = poolCheck {
     requireMethod(!binaryXml(part("AndroidManifest.xml")).manifest().split)
-    val old = methodBytes(draft.path)
     val fields = next.filter { it.path == draft.path }
     requireMethod(draft in fields)
-    val plan = plans(old, fields, PeerMethods(this, draft.path), draft, prior)
-    val folder = scratch(old.size)
-    compareMethods(old, rewrite(old, plan, folder), plan, PeerMethods(this, draft.path), folder)
+    val (expected, actual) = dryRun(draft, fields, prior)
+    expected.checkTargets(actual, PeerMethods(this, draft.path))
+    expected.baseline?.checkGraph(actual, scratch(actual.size))
+    Unit
 }

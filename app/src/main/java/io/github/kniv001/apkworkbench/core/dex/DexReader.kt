@@ -15,6 +15,7 @@ internal fun dexMagic(bytes: ByteArray) = bytes.size >= 8 && bytes[0] == 100.toB
 
 internal data class DexHeader(val version: String, val strings: Int, val types: Int, val fields: Int,
     val methods: Int, val classes: Int)
+internal data class DexSection(val start: Int, val end: Int, val items: Int)
 internal data class DexClass(val index: Int, val descriptor: String) {
     val name get() = descriptor.substring(1, descriptor.length - 1).replace('/', '.')
 }
@@ -118,6 +119,11 @@ internal class DexReader private constructor(
         if (length <= BLOCK_BYTES) checkMap()
     }
 
+    var annotations: DexSection? = null
+        private set
+    var encodedArrays: DexSection? = null
+        private set
+
     fun checkMap(): Int {
         val map = pointer(uint(52), 4)
         val count = uint(map)
@@ -137,6 +143,14 @@ internal class DexReader private constructor(
             val pair = if (table.count == 0) null else table.count to table.start
             dexCheck(listed[i + 1] == pair)
         }
+        fun section(type: Int): DexSection? {
+            val (items, start) = listed[type] ?: return null
+            val end = listed.values.filter { it.second > start }.minOfOrNull { it.second } ?: length
+            dexCheck(start >= data && items <= end - start)
+            return DexSection(start, end, items)
+        }
+        annotations = section(0x2004)
+        encodedArrays = section(0x2005)
         return count
     }
 

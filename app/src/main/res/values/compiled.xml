@@ -28,7 +28,7 @@
     <string name="method_edit">Edit method</string>
     <string name="method_original">Original code</string>
     <string name="method_saved">Saved · V%1$d</string>
-    <string name="method_unsupported">This method is read-only. Check the DEX size and device memory budget (up to 8 MiB), instructions, handlers, types and call targets.</string>
+    <string name="method_unsupported">This method is read-only. Check the DEX size and device memory budget (up to 16 MiB), instructions, handlers, types and call targets.</string>
     <string name="method_syntax">Check .locals, operand count, register numbers, literal ranges and return type.</string>
     <string name="method_help">v = local · p = parameter · decimal literals</string>
     <string name="method_operations">Supported instructions</string>

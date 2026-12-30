@@ -1,6 +1,9 @@
 package io.github.kniv001.apkworkbench.core.edit
 
+import com.android.tools.smali.dexlib2.iface.DexFile
+import com.android.tools.smali.dexlib2.writer.io.DeferredOutputStream
 import com.android.tools.smali.dexlib2.writer.io.FileDataStore
+import com.android.tools.smali.dexlib2.writer.pool.DexPool
 import io.github.kniv001.apkworkbench.core.apk.ApkDirectory
 import io.github.kniv001.apkworkbench.core.apk.ApkHandle
 import io.github.kniv001.apkworkbench.core.apk.ArchiveReader
@@ -15,8 +18,8 @@ import java.util.zip.ZipFile
 internal const val MEMORY_DEX = 512 * 1024
 
 internal fun ZipFile.methodBytes(path: String): ByteArray {
-    requireMethod(isMethodDex(path) && (getEntry(path.drop(4))?.size ?: 0L) in 112L..MethodBudget.maxBytes())
-    MethodBudget.reserve(getEntry(path.drop(4)).size.toInt())
+    requireMethod(isMethodDex(path))
+    MethodBudget.admit(getEntry(path.drop(4))?.size ?: 0L)
     return part(path.drop(4), MAX_METHOD_DEX).also { MethodMeter.current.get()?.input += it.size }
 }
 
@@ -90,18 +93,43 @@ internal fun <T> ZipFile.inspectDex(path: String, read: (DexReader) -> T): T {
 internal class LimitedDexStore(file: File) : FileDataStore(file) {
     override fun outputAt(offset: Int): OutputStream {
         requireMethod(offset in 0..MAX_METHOD_DEX)
-        return object : FilterOutputStream(super.outputAt(offset)) {
-            private var left = MAX_METHOD_DEX - offset
-            override fun write(b: Int) {
-                requireMethod(left > 0)
-                out.write(b)
-                left--
-            }
-            override fun write(bytes: ByteArray, off: Int, len: Int) {
-                requireMethod(len in 0..left)
-                out.write(bytes, off, len)
-                left -= len
-            }
-        }
+        return BoundedOutput(super.outputAt(offset), MAX_METHOD_DEX - offset)
+    }
+}
+
+private class BoundedOutput(out: OutputStream, private var left: Int) : FilterOutputStream(out) {
+    override fun write(b: Int) {
+        requireMethod(left > 0)
+        out.write(b)
+        left--
+    }
+    override fun write(bytes: ByteArray, off: Int, len: Int) {
+        requireMethod(len in 0..left)
+        out.write(bytes, off, len)
+        left -= len
+    }
+}
+
+// dexlib2 stages code until the debug section has been emitted, even with a file-backed store.
+internal class CodeSpool(private val file: File) : DeferredOutputStream() {
+    private val output = BoundedOutput(file.outputStream().buffered(65536), MAX_METHOD_DEX)
+    override fun write(b: Int) = output.write(b)
+    override fun write(bytes: ByteArray, off: Int, len: Int) = output.write(bytes, off, len)
+    override fun flush() = output.flush()
+    override fun close() = output.close()
+    override fun writeTo(out: OutputStream) {
+        close()
+        file.inputStream().use { it.copyTo(out, 65536) }
+    }
+}
+
+internal fun writeSpooling(store: LimitedDexStore, source: DexFile, folder: File) {
+    val pool = DexPool(source.opcodes)
+    for (cls in source.classes) pool.internClass(cls)
+    val file = File.createTempFile("dex-code-", ".tmp", folder)
+    try {
+        CodeSpool(file).use { stream -> pool.writeTo(store) { stream } }
+    } finally {
+        file.delete()
     }
 }

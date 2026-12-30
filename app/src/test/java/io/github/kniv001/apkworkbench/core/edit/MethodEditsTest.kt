@@ -1,7 +1,11 @@
 package io.github.kniv001.apkworkbench.core.edit
 
 import com.android.tools.smali.dexlib2.dexbacked.DexBackedDexFile
+import com.android.tools.smali.dexlib2.immutable.ImmutableAnnotation
+import com.android.tools.smali.dexlib2.immutable.ImmutableAnnotationElement
 import com.android.tools.smali.dexlib2.immutable.ImmutableClassDef
+import com.android.tools.smali.dexlib2.immutable.value.ImmutableIntEncodedValue
+import io.github.kniv001.apkworkbench.core.dex.DexSection
 import com.android.tools.smali.dexlib2.writer.io.MemoryDataStore
 import com.android.tools.smali.dexlib2.writer.pool.DexPool
 import io.github.kniv001.apkworkbench.core.apk.*
@@ -390,7 +394,7 @@ return-wide v0
     }
 
     /** Place unrelated, real class definitions and referenced strings in a valid DEX. */
-    private fun largeApk(source: File, stored: Boolean = false, change: String? = null): File {
+    private fun largeApk(source: File, stored: Boolean = false, change: String? = null, tag: Int = 1): File {
         val dest = dir.newFile()
         ZipFile(source).use { src ->
             val dex = DexBackedDexFile(null, src.part("classes2.dex", MAX_METHOD_DEX))
@@ -400,8 +404,10 @@ return-wide v0
             }
             repeat(2100) { n ->
                 val label = if (n == 19 && change != null) change else "source"
+                val marks = if (n == 19) listOf(ImmutableAnnotation(1, "Lpadding/Tag;",
+                    listOf(ImmutableAnnotationElement("id", ImmutableIntEncodedValue(tag))))) else emptyList()
                 pool.internClass(ImmutableClassDef("Lpadding/C$n;", 1, "Ljava/lang/Object;", emptyList(),
-                    "$n-$label-" + "z".repeat(1024), emptyList(), emptyList(), emptyList()))
+                    "$n-$label-" + "z".repeat(1024), marks, emptyList(), emptyList()))
             }
             val data = MemoryDataStore()
             pool.writeTo(data)
@@ -443,6 +449,10 @@ return-wide v0
             assertEquals(written, meter.written)
             val good = output()
             assertTrue(meter.written > written)
+            val size = ZipFile(good).use { it.getEntry("classes2.dex").size }
+            assertEquals(size, written) // One dry write, followed by independent full candidate checks.
+            val retagged = largeApk(good, tag = 2)
+            failure(EditIssue.CANDIDATE) { verifyCandidate(original, retagged, load().compiled) }
             val different = largeApk(good, change = "unplanned")
             failure(EditIssue.CANDIDATE) { verifyCandidate(original, different, load().compiled) }
             val wrong = dir.newFile()
@@ -481,14 +491,58 @@ return-wide v0
         } finally { store.close() }
     }
 
+    @Test fun encodedValuesRespectContainerDepthSizeAndSectionBoundaries() {
+        fun check(bytes: ByteArray, end: Int = bytes.size, annotation: Boolean = false) {
+            EncodedValueBudget(bytes).check(DexSection(0, end, 1), annotation)
+        }
+        val nested = byteArrayOf(1, 0, 1, 0, 28, 2, 31, 30)
+        check(nested, annotation = true)
+        failure(EditIssue.METHOD) { check(nested, nested.size - 1, true) }
+        val values = ByteArray(16385) { 30 }
+        check(byteArrayOf(-128, -128, 1) + values.copyOf(16384))
+        failure(EditIssue.METHOD) { check(byteArrayOf(-127, -128, 1) + values) }
+        val chain = ByteArray(32) { if (it % 2 == 0) 1 else 28 }
+        check(chain + byteArrayOf(0))
+        failure(EditIssue.METHOD) { check(chain + byteArrayOf(1, 28, 0)) }
+        failure(EditIssue.METHOD) { check(byteArrayOf(1, -28, 0)) }
+        failure(EditIssue.METHOD) { check(byteArrayOf(-1, -1, -1, -1, 127)) }
+    }
+
+    @Test fun deferredCodeIsBoundedAndCopiesOnlyToTheBorrowedStream() {
+        val file = dir.newFile()
+        val piece = ByteArray(65536) { it.toByte() }
+        val out = java.io.ByteArrayOutputStream()
+        CodeSpool(file).use { stream ->
+            stream.write(piece)
+            stream.write(42)
+            stream.writeTo(out)
+        }
+        assertArrayEquals(piece + 42.toByte(), out.toByteArray())
+        CodeSpool(file).use { stream ->
+            repeat(MAX_METHOD_DEX / piece.size) { stream.write(piece) }
+            failure(EditIssue.METHOD) { stream.write(1) }
+            failure(EditIssue.METHOD) { stream.write(piece) }
+        }
+        assertEquals(MAX_METHOD_DEX.toLong(), file.length())
+    }
+
     @Test fun heapAndDefinitionBudgetsAreIndependentAndBounded() {
         val mib = 1024L * 1024
-        assertEquals(2 * mib, MethodBudget.maxBytes(48 * mib))
-        assertEquals(4 * mib, MethodBudget.maxBytes(96 * mib))
-        assertEquals(8 * mib, MethodBudget.maxBytes(192 * mib))
-        assertEquals(8 * mib, MethodBudget.maxBytes(512 * mib))
+        assertEquals(2 * mib, MethodBudget.maxBytes(24 * mib))
+        assertEquals(4 * mib, MethodBudget.maxBytes(48 * mib))
+        assertEquals(8 * mib, MethodBudget.maxBytes(96 * mib))
+        assertEquals(16 * mib, MethodBudget.maxBytes(192 * mib))
+        assertEquals(16 * mib, MethodBudget.maxBytes(512 * mib))
+        assertTrue(MethodBudget.canStart(MAX_METHOD_DEX, 192 * mib, 68 * mib))
+        assertFalse(MethodBudget.canStart(MAX_METHOD_DEX, 192 * mib, 68 * mib + 1))
+        assertFalse(MethodBudget.canStart(MAX_METHOD_DEX + 1, 512 * mib, 0))
+        assertTrue(MethodBudget.canStart(6 * mib.toInt(), 192 * mib, 100 * mib))
+        assertFalse(MethodBudget.canStart(MAX_METHOD_DEX, 192 * mib, 100 * mib))
         val header = io.github.kniv001.apkworkbench.core.dex.DexHeader("039", 16384, 4096, 100, 512, 2048)
         MethodBudget.check(header, MAX_METHOD_DEX, 192 * mib)
+        failure(EditIssue.METHOD) {
+            MethodBudget.check(header, MAX_METHOD_DEX, 192 * mib, annotations = 65535)
+        }
         failure(EditIssue.METHOD) { MethodBudget.check(header, MAX_METHOD_DEX + 1, 512 * mib) }
         failure(EditIssue.METHOD) {
             MethodBudget.check(header.copy(fields = 65535, methods = 32768), MAX_METHOD_DEX, 192 * mib)

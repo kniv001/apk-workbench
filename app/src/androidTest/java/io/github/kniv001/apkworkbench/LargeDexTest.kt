@@ -22,6 +22,8 @@ import kotlin.concurrent.thread
 /** The default run uses the small built-in fixture. Large generated APKs stay out of version control. */
 @RunWith(AndroidJUnit4::class)
 class LargeDexTest {
+    @Volatile private var pressure: List<ByteArray> = emptyList()
+
     @Test fun readEditAndReopen() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val app = instrumentation.targetContext
@@ -34,7 +36,11 @@ class LargeDexTest {
                 }
             }
         val log = File(app.cacheDir, "dex-stats.txt")
-        val prefix = if (probe) "large" else "method"
+        val args = InstrumentationRegistry.getArguments()
+        val prefix = if (probe) args.getString("dexProfile") ?: "large" else "method"
+        require(prefix in setOf("large", "code", "annotations", "method"))
+        val heldMiB = args.getString("dexHoldMiB")?.toInt() ?: 0
+        require(heldMiB in 0..128 && heldMiB <= Runtime.getRuntime().maxMemory() / (1024 * 1024) - 48)
         val project = Project("dex-" + UUID.randomUUID(), "apk:large-test")
         val key = methodKey("Ldev/kniv001/workbench/${prefix}probe/Calculator;", "score(I)I")
         val db = EditDatabase(app, "${project.id}.db")
@@ -43,10 +49,15 @@ class LargeDexTest {
         val runtime = Runtime.getRuntime()
         fun heap() = (runtime.totalMemory() - runtime.freeMemory()) / 1024
         try {
+            // Private to this instrumented process. Touch every page and retain the blocks until teardown.
+            if (heldMiB > 0) {
+                pressure = List(heldMiB) { ByteArray(1024 * 1024).apply { fill(1) } }
+                runtime.gc()
+            }
             ReadWorkspace.browse(project, apk, ApkSource.LIMITS).workspace.use { ws ->
                 val entry = ws.snapshot.entries.single { it.ref.path == "apk/classes2.dex" }
                 val editor = Editing(ws, db)
-                if (probe) log.writeText("apk=${file.length()} dex=${entry.size} limitKiB=${runtime.maxMemory()/1024}\n")
+                if (probe) log.writeText("apk=${file.length()} dex=${entry.size} profile=$prefix heldMiB=$heldMiB limitKiB=${runtime.maxMemory()/1024}\n")
                 fun <T> measure(stage: String, run: () -> T): T {
                     if (!probe) return run()
                     val start = apk.stats()
@@ -122,7 +133,7 @@ class LargeDexTest {
                     try {
                         val exporter = ApkExport(editor, db.candidates, signer)
                         val approval = exporter.review(book, result)
-                        assertEquals("dev.kniv001.workbench.largeprobe", approval.packageName)
+                        assertEquals("dev.kniv001.workbench.${prefix}probe", approval.packageName)
                         val signed = File(app.cacheDir, "dex-signed.apk")
                         signer.sign(file, File(app.cacheDir, "dex-original.apk"), approval.certificate)
                         val receipt = measure("export") {
@@ -147,6 +158,7 @@ class LargeDexTest {
                 assertEquals(text, editor.load().compiled.single().text)
             }
         } finally {
+            pressure = emptyList()
             db.forget(project.id)
             db.close()
             app.deleteDatabase("${project.id}.db")

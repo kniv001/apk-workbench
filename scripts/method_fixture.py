@@ -4,6 +4,7 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import tempfile
 import zipfile
@@ -18,18 +19,26 @@ def main():
     mode.add_argument("--flow", action="store_true", help="Build the branch and invoke sample")
     mode.add_argument("--dispatch", action="store_true", help="Build the three-DEX switch and catch sample")
     mode.add_argument("--large", type=int, metavar="CLASSES", help="Add 1..5000 payload classes to classes2.dex")
+    parser.add_argument("--profile", choices=("strings", "code", "annotations"), default="strings",
+                        help="Generate referenced strings, arithmetic bodies, or runtime annotation arrays")
     parser.add_argument("--stored", action="store_true", help="Store the generated DEX without compression")
     args = parser.parse_args()
     if args.large is not None and not 1 <= args.large <= 5000:
         parser.error("--large expects 1..5000")
+    if args.profile != "strings" and (not args.large or args.large > 2000):
+        parser.error("Dense profiles require --large 1..2000")
     if args.stored and not args.large:
         parser.error("--stored requires --large")
     flow = args.flow
     prefix = "large" if args.large else "dispatch" if args.dispatch else "flow" if flow else "method"
+    if args.profile != "strings":
+        prefix = args.profile
     package = f"dev.kniv001.workbench.{prefix}probe"
     target = ASSETS / f"{prefix}-probe.apk"
     if args.large:
         suffix = "stored" if args.stored else "compressed"
+        if args.profile != "strings":
+            suffix = f"{args.profile}-{suffix}"
         target = ROOT / ".gradle" / "large-dex" / f"probe-{args.large}-{suffix}.apk"
     sdk = Path(os.environ["ANDROID_HOME"])
     tools = sdk / "build-tools/36.0.0"
@@ -120,10 +129,28 @@ public class Calculator {
             # Real, distinct classes and referenced constants. No trailing padding or fake DEX headers.
             with (work / "Payload.java").open("w", encoding="utf-8") as payload:
                 print(f"package {package};", file=payload)
+                if args.profile == "annotations":
+                    print("@java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME) "
+                          "@interface Tag { int[] value(); }", file=payload)
                 for i in range(args.large):
-                    value = hashlib.shake_256(str(i).encode("ascii")).hexdigest(960)
-                    print(f'class Payload{i:04d} {{ static String text() {{ return "{value}"; }} }}', file=payload)
-            run("javac", "--release", "11", "-g:none", "-d", ".", "Payload.java")
+                    print(f"class Payload{i:04d} {{", file=payload)
+                    if args.profile == "strings":
+                        value = hashlib.shake_256(str(i).encode("ascii")).hexdigest(960)
+                        print(f'static String text() {{ return "{value}"; }}', file=payload)
+                    elif args.profile == "code":
+                        for j in range(4):
+                            print(f"static int calc{j}(int x) {{", file=payload)
+                            for n in range(256):
+                                constant = 1000000 + i * 1024 + j * 256 + n
+                                print(f"x = (x * 31) ^ {constant};", file=payload)
+                            print("return x; }", file=payload)
+                    else:
+                        for j in range(8):
+                            start = 100000000 + (i * 8 + j) * 384
+                            values = ",".join(str(value) for value in range(start, start + 384))
+                            print(f"@Tag({{{values}}}) static int tag{j}() {{ return {j}; }}", file=payload)
+                    print("}", file=payload)
+            run("javac", "-J-Xmx2048m", "--release", "11", "-g:none", "-d", ".", "Payload.java")
             with zipfile.ZipFile(work / "secondary.jar", "w") as jar:
                 folder = work / package.replace(".", "/")
                 for item in sorted(folder.glob("*.class")):
@@ -132,12 +159,22 @@ public class Calculator {
         with zipfile.ZipFile(work / "sample.apk", "a") as archive:
             for number, cls in enumerate(classes, 1):
                 dex = "classes.dex" if number == 1 else f"classes{number}.dex"
-                run("java", "-cp", tools / "lib/d8.jar", "com.android.tools.r8.D8", "--min-api", "26",
+                run("java", "-Xmx2304m", "-cp", tools / "lib/d8.jar", "com.android.tools.r8.D8", "--min-api", "26",
                     "--lib", android, "secondary.jar" if args.large and number == 2 else
                     package.replace(".", "/") + "/" + cls + ".class")
                 archive.write(work / "classes.dex", dex, compress_type=zipfile.ZIP_STORED if args.stored else zipfile.ZIP_DEFLATED)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(work / "sample.apk", target)
+        if args.large:
+            data = (work / "classes.dex").read_bytes()
+            offset = struct.unpack_from("<I", data, 52)[0]
+            count = struct.unpack_from("<I", data, offset)[0]
+            sections = [struct.unpack_from("<HHII", data, offset + 4 + i * 12) for i in range(count)]
+            print("bytes", len(data), "methods", struct.unpack_from("<I", data, 88)[0])
+            for index, (kind, _, amount, begin) in enumerate(sections):
+                if kind in (0x2001, 0x2004):
+                    end = sections[index + 1][3] if index + 1 < count else len(data)
+                    print("code" if kind == 0x2001 else "annotations", amount, "section bytes", end - begin)
         print(target)
 
 

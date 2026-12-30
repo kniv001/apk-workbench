@@ -119,7 +119,8 @@ internal class CompiledEdits(private val ws: ReadWorkspace) {
         val method = key.startsWith("dex:")
         if (method) {
             val entry = ws.snapshot.entries.singleOrNull { it.ref.path == path }
-            requireMethod(isMethodDex(path) && (entry?.size ?: 0L) in 112L..MethodBudget.maxBytes())
+            requireMethod(isMethodDex(path))
+            MethodBudget.admit(entry?.size ?: 0L)
         }
         return source { original, sha ->
             checkEdit(book.compiled.all { it.origin == sha }, EditIssue.SOURCE)

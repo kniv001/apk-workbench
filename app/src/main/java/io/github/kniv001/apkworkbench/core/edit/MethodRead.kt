@@ -4,7 +4,7 @@ import io.github.kniv001.apkworkbench.core.dex.*
 import java.security.MessageDigest
 import java.util.zip.Adler32
 
-internal const val MAX_METHOD_DEX = 8 * 1024 * 1024
+internal const val MAX_METHOD_DEX = 16 * 1024 * 1024
 internal fun isMethodDex(path: String) = Regex("""apk/classes(?:[2-9]|[1-9]\d+)?\.dex""").matches(path)
 internal fun methodKey(owner: String, signature: String) = "dex:$owner->$signature"
 internal val Draft.isMethod get() = field.startsWith("dex:")
@@ -229,12 +229,15 @@ internal fun <T> withMethodDex(data: ByteArray, read: (DexReader) -> T): T {
         data.copyOfRange(start, start + count)
     }
     dex.checkEditingBudget(data.size)
+    val values = EncodedValueBudget(data)
+    values.check(dex.annotations, annotation = true)
+    values.check(dex.encodedArrays, annotation = false)
     return read(dex)
 }
 
 internal fun DexReader.checkEditingBudget(size: Int) {
     checkMap()
-    MethodBudget.check(header, size)
+    MethodBudget.check(header, size, annotations = annotations?.items ?: 0)
     requireMethod(header.methods <= 32768 && header.classes <= 8192 && header.strings <= 65535)
 }
 
