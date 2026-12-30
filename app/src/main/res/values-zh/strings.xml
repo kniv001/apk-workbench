@@ -11,6 +11,7 @@
     <string name="empty_recent">还没有最近工程</string>
     <string name="forget_title">移除这个工程？</string>
     <string name="forget_body">将移除“%1$s”的本地记录、会话、草稿和提交版本，并释放读取授权。原文件会保留。</string>
+    <string name="forget_signed">将移除“%1$s”的本地记录、会话、草稿、版本和工程签名密钥，并释放读取授权。原件与导出文件会保留。移除后无法再用此密钥签署更新。</string>
     <string name="remove">移除工程</string>
     <string name="cancel">取消</string>
     <string name="loading">正在读取快照…</string>

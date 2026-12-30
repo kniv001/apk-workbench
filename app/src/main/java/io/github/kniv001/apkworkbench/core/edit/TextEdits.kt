@@ -14,7 +14,7 @@ internal fun Entry.editable() = size in 0..TEXT_LIMIT.toLong() &&
     ref.path.substringAfterLast('.', "").lowercase() in formats &&
     !ref.path.startsWith("apk/META-INF/", ignoreCase = true) && !ref.path.startsWith("apk/res/")
 
-internal enum class EditIssue { FORMAT, SIZE, UNCHANGED, STALE, SOURCE, FULL, STORAGE, DAMAGED, RESOURCE, CANDIDATE }
+internal enum class EditIssue { FORMAT, SIZE, UNCHANGED, STALE, SOURCE, FULL, STORAGE, DAMAGED, RESOURCE, CANDIDATE, SIGNING, CERTIFICATE, EXPORT }
 internal class EditFailure(val issue: EditIssue) : Exception(issue.name)
 
 internal fun checkEdit(condition: Boolean, issue: EditIssue = EditIssue.STALE) {

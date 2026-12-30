@@ -121,7 +121,7 @@ internal fun VerifyResources(book: EditBook, onDismiss: () -> Unit, accept: () -
 }
 
 @Composable
-internal fun CandidateReport(head: Head, report: VerifiedApk, close: () -> Unit) {
+internal fun CandidateReport(head: Head, report: VerifiedApk, export: () -> Unit, close: () -> Unit) {
     AlertDialog(onDismissRequest = close, title = {
         Text(stringResource(R.string.patch_verified, head.version), Modifier.testTag("verified"))
     }, text = {
@@ -130,5 +130,7 @@ internal fun CandidateReport(head: Head, report: VerifiedApk, close: () -> Unit)
             Text(report.changed.joinToString("\n"), color = selectionColor())
             Text("SHA-256\n" + report.sha256, style = MaterialTheme.typography.bodySmall)
         }
-    }, confirmButton = { TextButton(onClick = close) { Text(stringResource(R.string.close)) } })
+    }, confirmButton = {
+        TextButton(onClick = export, modifier = Modifier.testTag("signExport")) { Text(stringResource(R.string.sign_export)) }
+    }, dismissButton = { TextButton(onClick = close) { Text(stringResource(R.string.close)) } })
 }

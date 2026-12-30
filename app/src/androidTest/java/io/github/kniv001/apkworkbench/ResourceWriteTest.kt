@@ -81,6 +81,57 @@ class ResourceWriteTest {
         Log.i("AW.Verified", "layout values=$values")
     }
 
+    @Test fun signCandidateAndRejectDifferentCertificate() = sample { source, ws, db ->
+        val editor = Editing(ws, db)
+        val row = ResourceReader(ws) { false }.open(ws.snapshot.entries.first { it.ref.path == first })
+            .table.entries.single { it.key == "dimen/notification_action_icon_size" }
+        val draft = editor.resources.inspect(editor.load(), TABLE_FILE, row.editKey()!!).draft
+        editor.commit(editor.preflight(editor.checkpoint(draft, "28dp").drafts.last()))
+        val book = editor.load()
+        val signing = ProjectSigner(app, book.scope.project)
+        val temp = File.createTempFile("signed-", ".apk", app.cacheDir)
+        try {
+            val fingerprint = signing.certificate()
+            assertEquals(fingerprint, ProjectSigner(app, book.scope.project).certificate())
+            val verified = editor.candidate(book.head, db.candidates)
+            val delivery = ApkExport(editor, db.candidates, signing)
+            val review = delivery.review(book, verified)
+            assertEquals(fingerprint, review.certificate)
+            val input = db.candidates.resolve(book.scope.binding + ".apk")
+            signing.sign(input, temp, fingerprint)
+            verifySignature(temp, fingerprint)
+            verifyCandidate(source, temp, book.compiled, signed = true)
+            checkLayouts(temp, List(4) { "28dp" })
+            assertEquals(EditIssue.CERTIFICATE, assertThrows(EditFailure::class.java) {
+                verifySignature(temp, "0".repeat(64))
+            }.issue)
+            assertEquals(EditIssue.CERTIFICATE, assertThrows(EditFailure::class.java) {
+                delivery.export(review.copy(certificate = "0".repeat(64))) { error("Unexpected write") }
+            }.issue)
+            java.io.RandomAccessFile(temp, "rw").use {
+                it.seek(12)
+                val changed = it.read() xor 1
+                it.seek(12)
+                it.write(changed)
+            }
+            assertThrows(EditFailure::class.java) { verifySignature(temp, fingerprint) }
+            val original = input.readBytes()
+            input.writeBytes(original.clone().apply { this[7] = (this[7].toInt() xor 1).toByte() })
+            assertEquals(EditIssue.CANDIDATE, assertThrows(EditFailure::class.java) {
+                delivery.export(review) { error("Changed cache must not be exported") }
+            }.issue)
+            input.writeBytes(original)
+            val moved = editor.move(book.head, false)
+            editor.move(moved.head, true)
+            assertEquals(EditIssue.STALE, assertThrows(EditFailure::class.java) {
+                delivery.export(review) { error("Approval must expire after undo/redo") }
+            }.issue)
+        } finally {
+            signing.forget()
+            temp.delete()
+        }
+    }
+
     @Test fun editOneOrFourAndCheckUnselectedFiles() = sample { source, ws, db ->
         val editor = Editing(ws, db)
         val doc = ResourceReader(ws) { false }.open(ws.snapshot.entries.first { it.ref.path == first })

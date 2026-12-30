@@ -43,6 +43,7 @@ dependencies {
     val coroutinesBom = platform(libs.coroutines.bom)
     implementation(coroutinesBom)
     implementation(composeBom)
+    implementation(libs.apksig)
     implementation(libs.activity.compose)
     implementation(libs.viewmodel)
     implementation(libs.coroutines.android)

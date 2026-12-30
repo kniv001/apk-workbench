@@ -11,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.res.painterResource
@@ -20,6 +21,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.kniv001.apkworkbench.R
 import io.github.kniv001.apkworkbench.core.project.Project
+import io.github.kniv001.apkworkbench.data.ProjectSigner
 import io.github.kniv001.apkworkbench.data.SAMPLE
 import io.github.kniv001.apkworkbench.data.APK_KEY
 
@@ -165,10 +167,12 @@ internal fun ProjectHome(
         }
     }
     removing?.let { project ->
+        val context = LocalContext.current.applicationContext
+        val signed = remember(project.id) { ProjectSigner(context, project.id).hasKey }
         AlertDialog(
             onDismissRequest = { removing = null },
             title = { Text(stringResource(R.string.forget_title)) },
-            text = { Text(stringResource(R.string.forget_body, project.name)) },
+            text = { Text(stringResource(if (signed) R.string.forget_signed else R.string.forget_body, project.name)) },
             confirmButton = {
                 TextButton(onClick = { removing = null; onForget(project) }) {
                     Text(stringResource(R.string.remove), color = colors.error)

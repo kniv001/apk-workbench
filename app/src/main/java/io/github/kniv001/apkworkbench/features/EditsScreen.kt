@@ -1,6 +1,15 @@
 package io.github.kniv001.apkworkbench.features
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalContext
+import io.github.kniv001.apkworkbench.data.ExportReview
+import io.github.kniv001.apkworkbench.data.ExportReceipt
+import io.github.kniv001.apkworkbench.data.createExport
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -117,6 +126,9 @@ internal fun EditError(host: EditHost) {
     host.error?.let { issue ->
         val message = when (issue) {
             EditIssue.RESOURCE -> R.string.patch_invalid
+            EditIssue.SIGNING -> R.string.sign_error
+            EditIssue.CERTIFICATE -> R.string.sign_mismatch
+            EditIssue.EXPORT -> R.string.sign_io
             EditIssue.CANDIDATE -> R.string.patch_failed
             EditIssue.FORMAT -> R.string.edit_issue_format
             EditIssue.SIZE -> R.string.edit_issue_size
@@ -143,7 +155,7 @@ private fun EditList(panel: EditPanel, book: EditBook) {
         confirm = false
         panel.run({ panel.host.candidate(book.head) }) { report = it }
     }
-    report?.let { CandidateReport(book.head, it) { report = null } }
+    key(book.head) { ExportDialogs(panel, book, report) { report = null } }
     val current = book.current
     val redo = book.redo
     val colors = MaterialTheme.colorScheme
@@ -212,6 +224,54 @@ internal fun EditBar(title: String, back: () -> Unit, actions: @Composable RowSc
             style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         actions()
     }
+}
+
+@Composable
+private fun ExportDialogs(panel: EditPanel, book: EditBook, report: VerifiedApk?, dismiss: () -> Unit) {
+    val context = LocalContext.current.applicationContext
+    val host = panel.host
+    var approval by remember { mutableStateOf<ExportReview?>(null) }
+    var receipt by remember { mutableStateOf<ExportReceipt?>(null) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        val request = approval
+        if (tree != null && request != null) {
+            approval = null
+            panel.run({
+                host.exporter(context).export(request) { name ->
+                    createExport(context.contentResolver, tree, host.sourceKey, name)
+                }
+            }) { receipt = it }
+        }
+    }
+    if (report != null) CandidateReport(book.head, report, export = {
+        dismiss()
+        panel.run({ host.exporter(context).review(book, report) }) { approval = it }
+    }, close = dismiss)
+    val completed = receipt
+    val review = completed?.review ?: approval ?: return
+    val close = { approval = null; receipt = null }
+    AlertDialog(onDismissRequest = close, title = {
+        Text(stringResource(if (completed == null) R.string.sign_export else R.string.sign_done),
+            Modifier.testTag(if (completed == null) "signReview" else "exportDone"))
+    }, text = {
+        SelectionContainer {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(review.packageName + "  ·  V" + review.head.version, color = selectionColor())
+                Text(if (completed == null) stringResource(R.string.sign_note)
+                    else stringResource(R.string.sign_receipt, completed.name, completed.signed.bytes))
+                Text(stringResource(R.string.sign_cert) + "\n" + review.certificate,
+                    style = MaterialTheme.typography.bodySmall)
+                if (completed != null) Text("APK SHA-256\n" + completed.signed.sha256,
+                    style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }, confirmButton = {
+        if (completed == null) TextButton(onClick = { picker.launch(null) }, modifier = Modifier.testTag("exportFolder")) {
+            Text(stringResource(R.string.sign_folder))
+        } else TextButton(onClick = close) { Text(stringResource(R.string.close)) }
+    }, dismissButton = {
+        if (completed == null) TextButton(onClick = close) { Text(stringResource(R.string.cancel)) }
+    })
 }
 
 @Composable

@@ -15,6 +15,10 @@ internal class EditHost(
     ws: ReadWorkspace, private val db: EditDatabase, private val scope: CoroutineScope, private val writes: Mutex,
 ) {
     val editor = Editing(ws, db)
+    val sourceKey = ws.snapshot.id.sourceKey
+    fun exporter(context: android.content.Context) = io.github.kniv001.apkworkbench.data.ApkExport(
+        editor, db.candidates, io.github.kniv001.apkworkbench.data.ProjectSigner(context, editor.load().scope.project),
+    )
     var error by mutableStateOf<EditIssue?>(null)
     fun candidate(head: Head) = editor.candidate(head, db.candidates)
     fun load() = editor.load().let { it to db.otherSnapshots(it.scope) }

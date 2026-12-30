@@ -68,6 +68,17 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 运行 `python scripts/resource_fixture.py --edit` 可重建无代码的 `edit-probe.apk`。导入后长按 `res/layout/first.xml` 的宽度，或在表中搜索 `notification_action_icon_size`，分别从原版将尺寸改到 28dp。前者只变一处，后者在两份布局中共影响四处。标准回归见 `CompiledEditsTest` 和 `ResourceWriteTest`。
 
+## 签名及独立导出
+
+1. 在已保存修改的资源页打开「⋯ → 草稿箱与版本 → 验证候选 APK」。核对本次组装的修改。复读报告中的摘要对应未签名候选。
+2. 在报告选择「签名并导出」，确认包名、工程版本和证书 SHA-256。首次进入时在 [Android Keystore](https://developer.android.com/privacy-and-security/keystore) 创建本机工程密钥，后续使用同一密钥并核对首次保存的证书指纹。密钥独立于工作台的应用签名和导入 APK 的原签名。移除工程、清除数据、卸载工作台会导致无法继续用该密钥签名，密钥不提供备份或导入功能。
+3. 用[系统目录选择器](https://developer.android.com/training/data-storage/shared/documents-files)选择可写、可复读的子目录。取消选择不写文件。每次以包名、工程版本和随机后缀新建 APK，不申请长期目录权限。签名后再次检查资源与未选内容，关闭输出流并重新打开导出文件校对长度和 SHA-256。成功报告中的摘要对应已签名文件。失败时尝试删除本次新文件，提供方拒绝删除或进程中断时可能残留不完整文件。
+4. 使用 Android apksig 生成并验证 [v2](https://source.android.com/docs/security/features/apksigning/v2) 和 [v3](https://source.android.com/docs/security/features/apksigning/v3) 签名，均须与已确认的工程证书匹配。仅面向 Android 7.0 及以上，导入包自身的系统、ABI 及运行环境要求仍然有效。保留包名和 Android versionCode，文件名中的 vN 仅代表工作台版本。不同签名通常无法覆盖安装，依赖原证书的功能可能受限。导出不会自动安装或启动应用。
+
+### 本地独立运行验收
+
+运行 `python scripts/export_probe.py` 生成无权限、未签名的 `.gradle/export-probe.apk`。样本仅用于本地测试，不进工作台安装包。在专用模拟器导入，搜索资源表的 `dimen/tile_size`，从 32dp 改为 56dp 并保存。导出后从选定目录取回文件，用 SDK Build Tools 的 `apksigner verify --verbose --print-certs` 和 `zipalign -c -P 16 4` 核对证书指纹和对齐，再用 ADB 安装该导出文件。关闭工作台，启动 `dev.kniv001.workbench.exportprobe/.Main`，检查控件实际宽高和点按计数。冷启动工作台，改为 88dp，再次导出，确认两次的证书相同、文件摘要不同，第一份文件仍可读。在同一测试设备用 `adb install -r` 更新刚才的样本并核对尺寸。
+
 ## 文本编辑与恢复
 
 打开内置示例的 `config/palette.json`，或打开已授权目录、单个 APK 中的小型文本。轻触正文即可编辑。只查看不会创建草稿。

@@ -18,7 +18,7 @@ private class Counter(private val out: OutputStream) : OutputStream() {
     override fun close() = out.close()
 }
 
-private fun InputStream.hashTo(output: OutputStream? = null, expected: Long): String {
+internal fun InputStream.hashTo(output: OutputStream? = null, expected: Long): String {
     val hash = MessageDigest.getInstance("SHA-256")
     val buffer = ByteArray(65536)
     var total = 0L
@@ -69,7 +69,7 @@ internal fun buildCandidate(source: File, temp: File, changes: List<Draft>) {
     }
 }
 
-private fun checkContainer(file: File) {
+private fun checkContainer(file: File, signed: Boolean) {
     ApkHandle(file.inputStream(), "").use { handle ->
         val input = ArchiveReader(handle) {}
         val directory = ApkDirectory.parse(input) { false }
@@ -84,7 +84,7 @@ private fun checkContainer(file: File) {
         val footer = input.read(input.length - 22, 22) { false }
         verify(footer.u32(0) == 0x06054b50L && footer.u16(20) == 0)
         val central = footer.u32(16)
-        verify(input.read(central - 16, 16) { false }.decodeToString() != "APK Sig Block 42")
+        verify((input.read(central - 16, 16) { false }.decodeToString() == "APK Sig Block 42") == signed)
     }
 }
 
@@ -123,8 +123,8 @@ private fun verifyRange(path: String, fields: List<Draft>, baseline: ResourceSet
 }
 
 /** Reopen both files. The verifier never trusts the writer's offsets, output buffer or list of entries. */
-internal fun verifyCandidate(source: File, file: File, changes: List<Draft>): VerifiedApk {
-    checkContainer(file)
+internal fun verifyCandidate(source: File, file: File, changes: List<Draft>, signed: Boolean = false): VerifiedApk {
+    checkContainer(file, signed)
     val changed = mutableListOf<String>()
     var count = 0
     ZipFile(source).use { original ->

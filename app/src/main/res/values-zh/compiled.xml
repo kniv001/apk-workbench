@@ -2,7 +2,7 @@
     <string name="patch_invalid">这个值或资源结构暂不支持写入。请核对单位、颜色或包内图片路径。</string>
     <string name="patch_failed">候选包复读失败，未替换上次验证的文件。</string>
     <string name="patch_verify">验证候选 APK</string>
-    <string name="patch_confirm">仅组装 V%1$d 中下列已保存的资源。排除草稿和普通文本修改。候选包未签名，仅供复读，不会安装。</string>
+    <string name="patch_confirm">仅组装 V%1$d 中下列已保存的资源。排除草稿和普通文本修改。复读通过后可选择签名导出。</string>
     <string name="patch_verified">V%1$d · 复读通过</string>
     <string name="patch_report">%1$d B · 已核对 %2$d 项未选内容\n资源表未压缩且已对齐。未签名，仅保留在本机缓存。</string>
     <string name="patch_more">资源操作</string>
@@ -16,4 +16,13 @@
     <string name="patch_pick">选择包内图片</string>
     <string name="patch_affected">当前配置 · 仅统计直接引用</string>
     <string name="patch_label">当前值 · %1$s</string>
+    <string name="sign_error">无法用工程密钥签名。请检查系统密钥库和存储空间。</string>
+    <string name="sign_mismatch">签名无效或工程证书不匹配，已停止导出。</string>
+    <string name="sign_io">无法写入或复读导出文件。请检查目标目录是否有残留文件。</string>
+    <string name="sign_export">签名并导出</string>
+    <string name="sign_cert">工程证书 SHA-256</string>
+    <string name="sign_folder">选择目录</string>
+    <string name="sign_done">已导出并核验</string>
+    <string name="sign_note">使用本机工程密钥签名，在所选目录新建 APK。包名保持不变，无法覆盖证书不同的已安装应用。移除工程或清除数据会丢失密钥。</string>
+    <string name="sign_receipt">%1$s\n%2$d B · v2 / v3 签名与工程证书一致，已复读导出文件。</string>
 </resources>

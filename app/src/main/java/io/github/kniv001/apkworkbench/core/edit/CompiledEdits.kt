@@ -129,6 +129,19 @@ internal class CompiledEdits(private val ws: ReadWorkspace) {
         }
     }
 
+    /** Revalidate the exact reviewed file before signing, then check the resulting archive against the same source. */
+    fun verifySigned(
+        book: EditBook, input: File, output: File, reviewed: VerifiedApk, signAndVerify: () -> Unit,
+    ): VerifiedApk = source { original, sha ->
+        checkEdit(book.compiled.isNotEmpty() && book.compiled.all { it.origin == sha }, EditIssue.SOURCE)
+        checkEdit(verifyCandidate(original, input, book.compiled) == reviewed, EditIssue.CANDIDATE)
+        signAndVerify()
+        val result = verifyCandidate(original, output, book.compiled, signed = true)
+        checkEdit(result.changed == reviewed.changed && result.checked == reviewed.checked, EditIssue.CANDIDATE)
+        checkSource(sha)
+        result
+    }
+
     fun prepare(book: EditBook, temp: File): VerifiedApk = source { original, sha ->
         checkEdit(book.compiled.isNotEmpty() && book.compiled.all { it.origin == sha }, EditIssue.SOURCE)
         buildCandidate(original, temp, book.compiled)

@@ -120,7 +120,10 @@ internal class ProjectsModel(application: Application) : AndroidViewModel(applic
     }
 
     fun forget(project: Project) = execute {
-        writes.withLock { edits.forget(project.id) }
+        writes.withLock {
+            edits.forget(project.id)
+            io.github.kniv001.apkworkbench.data.ProjectSigner(getApplication(), project.id).forget()
+        }
         chat.forget(project.id)
         store.forget(project)
         it.copy(recent = store.recent())

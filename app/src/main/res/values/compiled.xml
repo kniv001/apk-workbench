@@ -2,7 +2,7 @@
     <string name="patch_invalid">Unsupported value or structure. Check the unit, color or image path.</string>
     <string name="patch_failed">Candidate verification failed. The previous file was retained.</string>
     <string name="patch_verify">Verify candidate APK</string>
-    <string name="patch_confirm">Use only the saved resources listed below from V%1$d. Drafts and text edits are excluded. The unsigned candidate is for verification only.</string>
+    <string name="patch_confirm">Use only the saved resources listed below from V%1$d. Drafts and text edits are excluded. Sign and export after verification.</string>
     <string name="patch_verified">V%1$d · Verified</string>
     <string name="patch_report">%1$d B · Unselected entries checked · %2$d\nResource table stored and aligned. Unsigned, in local cache only.</string>
     <string name="patch_more">Resource actions</string>
@@ -16,4 +16,13 @@
     <string name="patch_pick">Choose an image from this APK</string>
     <string name="patch_affected">Selected configuration · Direct references only</string>
     <string name="patch_label">Current value · %1$s</string>
+    <string name="sign_error">Could not sign with the project key. Check Android Keystore and available storage.</string>
+    <string name="sign_mismatch">Signature or project certificate verification failed. Export stopped.</string>
+    <string name="sign_io">Could not write and verify the copy. Check the destination for an incomplete file.</string>
+    <string name="sign_export">Sign and export</string>
+    <string name="sign_cert">Project certificate SHA-256</string>
+    <string name="sign_folder">Choose folder</string>
+    <string name="sign_done">Export verified</string>
+    <string name="sign_note">Create a new APK with the local project key. The package name stays the same. It cannot update an app with a different certificate. Removing the project or clearing data loses this key.</string>
+    <string name="sign_receipt">%1$s\n%2$d B · v2 and v3 signatures match the project certificate. Exported copy verified.</string>
 </resources>

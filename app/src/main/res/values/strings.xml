@@ -12,6 +12,7 @@
     <string name="empty_recent">No recent projects</string>
     <string name="forget_title">Forget project?</string>
     <string name="forget_body">Remove %1$s, its conversations, drafts and local versions, and release read access. Original files will remain.</string>
+    <string name="forget_signed">Remove %1$s, local history and its signing key, and release read access? Original and exported files remain. You will lose the ability to sign updates with this key.</string>
     <string name="remove">Forget</string>
     <string name="cancel">Cancel</string>
     <string name="loading">Opening snapshot…</string>
