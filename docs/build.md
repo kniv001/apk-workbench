@@ -54,6 +54,18 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 实现参考 [Android 资源二进制结构](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/libs/androidfw/include/androidfw/ResourceTypes.h)、[配置选择](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/libs/androidfw/ResourceTypes.cpp)和[组件别名说明](https://developer.android.com/guide/topics/manifest/activity-alias-element)。
 
+## 文本编辑与恢复
+
+打开内置示例的 `config/palette.json`，或打开已授权目录、单个 APK 中的小型文本。轻触正文即可编辑。只查看不会创建草稿。
+
+- **保存**会复读原条目，核对来源摘要、版本和草稿修订，成功后立即更新当前工程副本。右下角菜单可先对比改动。预检只验证编辑条件和文本编码，不检查 JSON 等格式的语义。
+- **未保存**的输入会在停顿约 350 毫秒后暂存，离开或切换文件时也会请求暂存。重开文件显示已保存版本。通过右下角菜单的「草稿箱与版本」或长按文件的「草稿箱」继续编辑。进程在落盘前被终止，最后一段输入可能丢失。
+- **版本记录**按整个工程撤销和恢复，每次显示受影响的路径和内容。版本前移或回退后，其他草稿仍可查看和比较。将旧草稿另存到当前版本时复制全文，保存前检查变化。撤销后再保存会建立新分支，旧记录仍可查阅。
+- **范围**为单个不超过 16 KiB 的 UTF-8 文本文件，例如 TXT、Markdown、JSON、CSV。每个快照最多 32 份草稿、128 次提交。APK 内的 `res/`、`META-INF/` 和二进制格式保留只读。原目录和 APK 不变，Hex、索引、引用与模型工具继续读原件。
+- **隔离**按工程、来源和快照划分，SQLite 事务一起更新版本指针、变更内容与请求记录。校验失败停止写入。移除工程时一并清除本地版本和草稿。
+
+设备回归见 `InlineEditTest` 和 `EditStorageTest`。额外的进程中断验证可在独立的 Debug 测试环境运行 `EditStorageTest#interruptedTransaction`，向 AndroidJUnitRunner 传入 `-e editProbe pause`。在 `AW.EditProbe` 出现写入标记后停止本应用的 Debug 进程，再向同一用例传入 `-e editProbe verify`。测试仅操作专用的 `edit-crash-probe.db`，应恢复原版本、保留草稿并允许重试。
+
 ## 检查与复现
 
 ```sh

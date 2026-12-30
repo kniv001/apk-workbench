@@ -19,6 +19,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import io.github.kniv001.apkworkbench.R
+import io.github.kniv001.apkworkbench.core.edit.editable
+import io.github.kniv001.apkworkbench.core.workspace.Entry
+
+internal val LocalFileDraft = staticCompositionLocalOf<(() -> Unit)?> { null }
 
 /** One menu for file rows and the current title. A long press never selects the file. */
 @Composable
@@ -28,6 +32,7 @@ internal fun FileMenuAnchor(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     onLocate: (() -> Unit)? = null,
+    entry: Entry? = null,
     content: @Composable () -> Unit,
 ) {
     var expanded by remember(path) { mutableStateOf(false) }
@@ -71,6 +76,13 @@ internal fun FileMenuAnchor(
                     onOpenWith()
                 },
                 modifier = Modifier.testTag("menuOpenWith"),
+            )
+            val edit = LocalFileDraft.current
+            if (edit != null && entry != null && entry.editable()) DropdownMenuItem(
+                text = { Text(stringResource(R.string.edit_open)) },
+                leadingIcon = { Icon(painterResource(R.drawable.ic_copy), null, Modifier.size(20.dp)) },
+                onClick = { expanded = false; edit() },
+                modifier = Modifier.testTag("menuDraft"),
             )
             if (onLocate != null) DropdownMenuItem(
                 text = { Text(stringResource(R.string.cite_view)) },

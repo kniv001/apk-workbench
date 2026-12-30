@@ -25,6 +25,10 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.platform.testTag
 import io.github.kniv001.apkworkbench.core.objects.*
 import io.github.kniv001.apkworkbench.features.ChatScreen
+import io.github.kniv001.apkworkbench.features.EditsScreen
+import io.github.kniv001.apkworkbench.features.LocalFileDraft
+import io.github.kniv001.apkworkbench.features.LocalEditHost
+import io.github.kniv001.apkworkbench.features.EditError
 import io.github.kniv001.apkworkbench.features.StructureScreen
 import io.github.kniv001.apkworkbench.features.label
 import androidx.compose.ui.Alignment
@@ -144,8 +148,11 @@ private fun Workbench(model: ProjectsModel) {
                         page = "chat"
                     }
                 }
+                val editHost = remember(workspace) { model.editHost(workspace) }
+                EditError(editHost)
                 pages.SaveableStateProvider(page) {
                     when (page) {
+                        "edits" -> EditsScreen(editHost) { page = "files" }
                         "tree" -> StructureScreen(
                             index, reveal, onRevealed = { reveal = null }, onBack = { page = "chat" },
                             onFiles = { group, entry ->
@@ -172,16 +179,20 @@ private fun Workbench(model: ProjectsModel) {
                                 }
                             }
                             Box(Modifier.weight(1f)) {
-                                WorkspaceScreen(
-                                    workspace, listing, state.view, area?.name,
-                                    canCite = { canCite(index.file(it.ref.path)) },
-                                    onCite = { cite(index.file(it.ref.path)) },
-                                    onLocate = { locate(index.file(it.ref.path)) },
-                                    onSelect = model::select, onClose = { page = "tree" },
-                                    onFiles = model::showFiles, onChoose = model::choose,
-                                    onFailure = { model.windowFailed(workspace, it) },
-                                    onRefresh = { model.open(workspace.project.sourceKey) },
-                                )
+                                CompositionLocalProvider(
+                                    LocalFileDraft provides { page = "edits" }, LocalEditHost provides editHost,
+                                ) {
+                                    WorkspaceScreen(
+                                        workspace, listing, state.view, area?.name,
+                                        canCite = { canCite(index.file(it.ref.path)) },
+                                        onCite = { cite(index.file(it.ref.path)) },
+                                        onLocate = { locate(index.file(it.ref.path)) },
+                                        onSelect = model::select, onClose = { page = "tree" },
+                                        onFiles = model::showFiles, onChoose = model::choose,
+                                        onFailure = { model.windowFailed(workspace, it) },
+                                        onRefresh = { model.open(workspace.project.sourceKey) },
+                                    )
+                                }
                             }
                         }
                         else -> ChatScreen(workspace, model.chat, onClose = model::close,

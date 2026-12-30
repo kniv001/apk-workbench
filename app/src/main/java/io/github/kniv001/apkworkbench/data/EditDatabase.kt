@@ -1,0 +1,123 @@
+package io.github.kniv001.apkworkbench.data
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import androidx.core.database.sqlite.transaction
+import io.github.kniv001.apkworkbench.core.edit.*
+import org.json.JSONArray
+import java.security.MessageDigest
+
+/** Separate from chat. One row per small text delta, no source URI or caller-supplied file names. */
+internal class EditDatabase(context: Context, name: String? = "edits.db") :
+    SQLiteOpenHelper(context, name, null, 1, { throw EditFailure(EditIssue.DAMAGED) }), EditStore {
+
+    override fun onConfigure(db: SQLiteDatabase) {
+        db.setForeignKeyConstraintsEnabled(true)
+    }
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE books(
+            binding TEXT PRIMARY KEY, project TEXT NOT NULL, version INTEGER NOT NULL,
+            epoch INTEGER NOT NULL, issued INTEGER NOT NULL, seal TEXT NOT NULL)""")
+        // Positive slots are immutable version numbers. Negative slots are private draft numbers.
+        db.execSQL("""CREATE TABLE deltas(
+            binding TEXT NOT NULL REFERENCES books(binding) ON DELETE CASCADE,
+            slot INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(binding,slot))""")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        throw EditFailure(EditIssue.DAMAGED)
+    }
+
+    fun forget(project: String) {
+        writableDatabase.delete("books", "project=?", arrayOf(project))
+    }
+
+    fun otherSnapshots(scope: EditScope): Boolean = readableDatabase.rawQuery(
+        "SELECT 1 FROM books JOIN deltas USING(binding) WHERE project=? AND binding<>? LIMIT 1",
+        arrayOf(scope.project, scope.binding),
+    ).use { it.moveToFirst() }
+
+    private fun encode(d: Draft, request: String = "") = with(d) {
+        JSONArray().put(number).put(revision).put(base.version).put(base.epoch).put(path)
+            .put(origin).put(before).put(text).put(request).toString()
+    }
+
+    private fun EditBook.rows() = buildMap {
+        for (draft in drafts) put(-draft.number, encode(draft))
+        for (version in versions) put(version.number, encode(version.draft, version.review.request))
+    }
+
+    private fun seal(book: EditBook, rows: Map<Int, String>): String {
+        val hash = MessageDigest.getInstance("SHA-256")
+        with(book) {
+            hash.update("1:${scope.binding}:${head.version}:${head.epoch}:$issued\n".toByteArray())
+        }
+        for ((slot, payload) in rows.toSortedMap()) {
+            hash.update("$slot:${payload.length}:".toByteArray())
+            hash.update(payload.toByteArray())
+        }
+        return hash.digest().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+    }
+
+    private fun read(db: SQLiteDatabase, scope: EditScope): EditBook {
+        val key = arrayOf(scope.binding)
+        val (header, expected) = db.rawQuery(
+            "SELECT project,version,epoch,issued,seal FROM books WHERE binding=?", key,
+        ).use {
+            if (!it.moveToFirst()) return EditBook(scope)
+            checkEdit(it.getString(0) == scope.project, EditIssue.DAMAGED)
+            EditBook(scope, Head(it.getInt(1), it.getLong(2)), it.getInt(3)) to it.getString(4)
+        }
+        val rows = mutableMapOf<Int, String>()
+        db.rawQuery("SELECT slot,payload FROM deltas WHERE binding=? ORDER BY slot", key).use {
+            while (it.moveToNext()) {
+                checkEdit(rows.size < MAX_DRAFTS + MAX_VERSIONS, EditIssue.DAMAGED)
+                rows[it.getInt(0)] = it.getString(1)
+            }
+        }
+        checkEdit(expected == seal(header, rows), EditIssue.DAMAGED)
+        val drafts = mutableListOf<Draft>()
+        val versions = mutableListOf<Version>()
+        for ((slot, payload) in rows) {
+            val row = JSONArray(payload)
+            val d = Draft(scope, row.getInt(0), row.getInt(1), Head(row.getInt(2), row.getLong(3)),
+                row.getString(4), row.getString(5), row.getString(6), row.getString(7))
+            if (slot < 0) {
+                checkEdit(slot == -d.number, EditIssue.DAMAGED)
+                drafts.add(d)
+            } else {
+                versions.add(Version(slot, Review(d, row.getString(8))))
+            }
+        }
+        return header.copy(drafts = drafts.asReversed(), versions = versions).also { it.verify() }
+    }
+
+    override fun update(scope: EditScope, operation: (EditBook) -> EditBook): EditBook {
+        val db = writableDatabase
+        return db.transaction {
+            val old = read(db, scope)
+            val next = operation(old)
+            if (next != old) {
+                checkEdit(next.scope == scope && next.versions.take(old.versions.size) == old.versions)
+                next.verify()
+                val before = old.rows()
+                val after = next.rows()
+                val key = scope.binding
+                db.execSQL("INSERT OR IGNORE INTO books VALUES(?,?,0,0,0,'')", arrayOf(key, scope.project))
+                for (slot in before.keys - after.keys) {
+                    db.execSQL("DELETE FROM deltas WHERE binding=? AND slot=?", arrayOf<Any>(key, slot))
+                }
+                for ((slot, payload) in after) {
+                    if (before[slot] != payload) db.execSQL("INSERT OR REPLACE INTO deltas VALUES(?,?,?)",
+                        arrayOf<Any>(key, slot, payload))
+                }
+                db.execSQL("UPDATE books SET version=?,epoch=?,issued=?,seal=? WHERE binding=?",
+                    arrayOf<Any>(next.head.version, next.head.epoch, next.issued, seal(next, after), key))
+                checkEdit(read(db, scope) == next, EditIssue.DAMAGED)
+            }
+            next
+        }
+    }
+}

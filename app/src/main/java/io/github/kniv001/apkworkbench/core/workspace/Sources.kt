@@ -25,6 +25,7 @@ interface ReadSource {
 /** An already indexed mount validates its backing object without rescanning all virtual nodes. */
 internal interface IndexedSource : ReadSource {
     fun readRange(child: Child, offset: Long, count: Int, cancelled: () -> Boolean): ByteArray
+    fun readFresh(child: Child, count: Int): ByteArray = readRange(child, 0, count) { false }
     fun canReadAhead(child: Child, offset: Long): Boolean
     fun trim()
     override fun stream(child: Child): InputStream = throw WorkspaceException(Problem.NOT_SEEKABLE)

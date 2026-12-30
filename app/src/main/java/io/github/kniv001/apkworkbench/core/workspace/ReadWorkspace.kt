@@ -200,6 +200,25 @@ class ReadWorkspace private constructor(
         }
     }
 
+    /** Editing requires the entire small original, independent of the viewer cache. */
+    internal fun freshBytes(entry: Entry): ByteArray {
+        if (entry !in snapshot.entries) throw WorkspaceException(Problem.CHANGED)
+        if (entry.size !in 0L..BLOCK_BYTES.toLong()) throw WorkspaceException(Problem.LIMIT)
+        val count = entry.size.toInt()
+        if (!snapshot.indexed) return strictSlice(entry, 0, count) { false }.bytes
+        verifySnapshot()
+        val file = files.getValue(entry.ref.path)
+        val bytes = indexedSource?.readFresh(file, count) ?: source.stream(file).use { input ->
+            val buffer = ByteArray(count)
+            java.io.DataInputStream(input).readFully(buffer)
+            if (input.read() != -1) throw WorkspaceException(Problem.CHANGED)
+            buffer
+        }
+        verifySnapshot()
+        if (bytes.size != count) throw WorkspaceException(Problem.CHANGED)
+        return bytes
+    }
+
     /** Revalidate an index-only query without exposing the source or a mutable workspace. */
     internal fun verifySnapshot(cancelled: () -> Boolean = { false }) {
         checkState(cancelled)

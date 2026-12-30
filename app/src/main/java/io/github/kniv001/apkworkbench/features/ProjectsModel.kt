@@ -5,6 +5,7 @@ import android.util.Log
 import io.github.kniv001.apkworkbench.ai.DemoModel
 import io.github.kniv001.apkworkbench.ai.GoProvider
 import io.github.kniv001.apkworkbench.data.GoKeyStore
+import io.github.kniv001.apkworkbench.data.EditDatabase
 import io.github.kniv001.apkworkbench.data.SessionDatabase
 import io.github.kniv001.apkworkbench.BuildConfig
 import androidx.lifecycle.AndroidViewModel
@@ -48,6 +49,9 @@ private fun Problem.entryOnly() = this in setOf(
 
 internal class ProjectsModel(application: Application) : AndroidViewModel(application) {
     private val store = ProjectStore(application)
+    private val edits = EditDatabase(application)
+    private val writes = Mutex()
+    fun editHost(workspace: ReadWorkspace) = EditHost(workspace, edits, viewModelScope, writes)
     val chat = ChatController(
         SessionDatabase(application),
         DemoModel(application.resources.configuration.locales[0].language == "zh"),
@@ -116,6 +120,7 @@ internal class ProjectsModel(application: Application) : AndroidViewModel(applic
     }
 
     fun forget(project: Project) = execute {
+        writes.withLock { edits.forget(project.id) }
         chat.forget(project.id)
         store.forget(project)
         it.copy(recent = store.recent())
@@ -174,6 +179,7 @@ internal class ProjectsModel(application: Application) : AndroidViewModel(applic
 
     override fun onCleared() {
         chat.close()
+        edits.close()
         current.value.workspace?.close()
     }
 }

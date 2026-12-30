@@ -89,6 +89,12 @@ internal class ApkSource private constructor(
     override fun canReadAhead(child: Child, offset: Long) =
         offset < DeflateCursor.MAX_PREFIX || contents[child.key]?.method != 8
 
+    override fun readFresh(child: Child, count: Int) = lock.withLock {
+        // A draft must not reuse a previously inflated prefix, even for a backward seek.
+        discard()
+        readRange(child, 0, count) { false }
+    }
+
     override fun readRange(child: Child, offset: Long, count: Int, cancelled: () -> Boolean): ByteArray {
         val generation = epoch.get()
         return lock.withLock {

@@ -218,7 +218,7 @@ private fun Files(
                 val path = entry.ref.path
                 val active = path == selected
                 FileMenuAnchor(
-                    path = path, onClick = { onSelect(entry) }, onOpenWith = { onOpenWith(entry) },
+                    path = path, entry = entry, onClick = { onSelect(entry) }, onOpenWith = { onOpenWith(entry) },
                     modifier = Modifier.testTag("entry:$path").clip(RoundedCornerShape(12.dp))
                         .background(if (active) colors.surfaceContainerHigh else colors.surface),
                 ) {

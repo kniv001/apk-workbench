@@ -178,7 +178,7 @@ private fun BrowserPane(
                         val tag = if (id == 1) "entry:$name" else "tree:$name"
                         val selected = selectedFile == name
                         FileMenuAnchor(
-                            path = name, onClick = { onSelect(entry) }, onOpenWith = { onOpenWith(entry) },
+                            path = name, entry = entry, onClick = { onSelect(entry) }, onOpenWith = { onOpenWith(entry) },
                             modifier = Modifier.fillMaxWidth().testTag(tag)
                                 .background(if (selected && active) selectionColor().copy(alpha = 0.12f) else Color.Transparent),
                         ) {
@@ -277,7 +277,7 @@ private fun SidebarFile(entry: Entry, active: Boolean, onSelect: () -> Unit, onO
     val accent = selectionColor()
     val name = entry.ref.path
     FileMenuAnchor(
-        path = name, onClick = onSelect, onOpenWith = onOpenWith,
+        path = name, entry = entry, onClick = onSelect, onOpenWith = onOpenWith,
         modifier = Modifier.fillMaxWidth().testTag("quick:$name").semantics { selected = active }
             .background(if (active) accent.copy(alpha = 0.12f) else Color.Transparent),
     ) {

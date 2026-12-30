@@ -27,6 +27,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.kniv001.apkworkbench.R
 import io.github.kniv001.apkworkbench.core.workspace.*
+import io.github.kniv001.apkworkbench.core.edit.editable
 
 @Composable
 internal fun FilePreview(
@@ -50,6 +51,7 @@ internal fun FilePreview(
     val phone = onBack != null
     val resources = viewer == Viewer.RESOURCES
     val asHex = viewer == Viewer.HEX
+    val editHost = LocalEditHost.current?.takeIf { viewer == Viewer.TEXT && entry.editable() }
     val hexScroll = rememberLazyListState()
     val textScroll = rememberLazyListState()
     var anchor by rememberSaveable { mutableLongStateOf(-1L) }
@@ -59,7 +61,7 @@ internal fun FilePreview(
         row until minOf(entry.size, row + stride)
     } else null
     val hex = if (asHex) rememberWindow(workspace, entry, hexScroll, stride, onFailure) else null
-    val text = if (viewer == Viewer.TEXT || compare) rememberWindow(workspace, entry, textScroll, TEXT_UNIT, onFailure) else null
+    val text = if ((viewer == Viewer.TEXT && editHost == null) || compare) rememberWindow(workspace, entry, textScroll, TEXT_UNIT, onFailure) else null
     var alignTextEnd by remember(entry, viewer) { mutableStateOf(false) }
     LaunchedEffect(alignTextEnd, text) {
         val slice = text?.slice ?: return@LaunchedEffect
@@ -102,7 +104,7 @@ internal fun FilePreview(
                 }
             }
             FileMenuAnchor(
-                path = entry.ref.path, onOpenWith = onOpenWith, onLocate = { onLocate(entry) },
+                path = entry.ref.path, entry = entry, onOpenWith = onOpenWith, onLocate = { onLocate(entry) },
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("fileTitle"),
             ) {
                 Column(
@@ -123,7 +125,11 @@ internal fun FilePreview(
                 }
             }
             TextButton(onClick = onCite, enabled = canCite, modifier = Modifier.testTag("citeFile")) {
-                Text(stringResource(if (canCite) R.string.cite else R.string.cite_limit))
+                Text(stringResource(when {
+                    !canCite -> R.string.cite_limit
+                    editHost != null -> R.string.edit_cite
+                    else -> R.string.cite
+                }))
             }
             if (!phone && asHex && entry.size > 0L) {
                 TextButton(onClick = {
@@ -172,6 +178,10 @@ anchor = offset
                         },
                 ) {
                     when {
+                        editHost != null -> WorkingText(editHost, entry.ref.path, quickFilesOpen, onToggleFiles) {
+                            val slice = rememberWindow(workspace, entry, textScroll, TEXT_UNIT, onFailure)
+                            DecodedText(slice, entry.size, textScroll, null) {}
+                        }
                         resources -> ResourcePane(workspace, entry, onLocate, onFailure)
                         !asHex || entry.size == 0L -> decoded()
                         !compare -> grid(chars)
@@ -190,7 +200,7 @@ anchor = offset
             }
         }
         HorizontalDivider()
-        if (!resources) PositionBar(
+        if (!resources && editHost == null) PositionBar(
             if (asHex) hexScroll else textScroll, if (asHex) stride else TEXT_UNIT,
             entry.size, workspace.snapshot.indexed,
         ) { at ->
