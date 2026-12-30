@@ -39,7 +39,7 @@ internal fun buildCandidate(source: File, temp: File, changes: List<Draft>) {
     verify(source.canonicalFile != temp.canonicalFile && changes.isNotEmpty())
     ZipFile(source).use { archive ->
         val patches = ResourceSet(archive, changes)
-        val paths = changes.map { it.path }.toSet()
+        val paths = changes.groupBy { it.path }
         changes.forEach { patches.checkImage(it) }
         val counter = Counter(temp.outputStream().buffered())
         ZipOutputStream(counter).use { out ->
@@ -47,7 +47,9 @@ internal fun buildCandidate(source: File, temp: File, changes: List<Draft>) {
                 val name = item.name
                 if (signature.matches(name)) continue
                 val path = "apk/$name"
-                val bytes = if (path in paths) patches.bytes(path) else null
+                val bytes = paths[path]?.let { fields ->
+                    if (isMethodDex(path)) archive.writeMethods(path, fields) else patches.bytes(path)
+                }
                 val row = ZipEntry(name)
                 row.time = 946684800000L
                 val table = path == TABLE_FILE
@@ -138,8 +140,12 @@ internal fun verifyCandidate(source: File, file: File, changes: List<Draft>, sig
             for (name in names) {
                 val old = original.getEntry(name)
                 val new = apk.getEntry(name)
-                verify(old.size == new.size)
                 val fields = selected[name]
+                if (fields != null && isMethodDex("apk/$name")) {
+                    if (verifyMethods(original, apk, "apk/$name", fields)) changed += name
+                    continue
+                }
+                verify(old.size == new.size)
                 if (fields == null) {
                     val before = original.getInputStream(old).use { it.hashTo(expected = old.size) }
                     val after = apk.getInputStream(new).use { it.hashTo(expected = new.size) }

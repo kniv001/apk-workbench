@@ -28,8 +28,8 @@ internal fun ZipFile.part(name: String, limit: Int = 2 * 1024 * 1024): ByteArray
 
 /** Rebuild only the selected words from the immutable source, never from another draft. */
 internal class ResourceSet(private val archive: ZipFile, private val changes: List<Draft>) {
-    val tableBytes = patchTable(archive.part("resources.arsc", 12 * 1024 * 1024), changes.filter { it.path == TABLE_FILE })
-    val table = resourceTable(tableBytes)
+    val tableBytes by lazy { patchTable(archive.part("resources.arsc", 12 * 1024 * 1024), changes.filter { it.path == TABLE_FILE }) }
+    val table by lazy { resourceTable(tableBytes) }
 
     init {
         requireResource(!binaryXml(archive.part("AndroidManifest.xml")).manifest().split)
@@ -112,18 +112,27 @@ internal class CompiledEdits(private val ws: ReadWorkspace) {
 
     fun inspect(book: EditBook, path: String, key: String) = source { original, sha ->
         checkEdit(book.compiled.all { it.origin == sha }, EditIssue.SOURCE)
-        ZipFile(original).use { ResourceSet(it, book.compiled).field(book, path, key, sha) }
+        ZipFile(original).use {
+            if (key.startsWith("dex:")) it.methodField(book, path, key, sha)
+            else ResourceSet(it, book.compiled).field(book, path, key, sha)
+        }
     }
 
     fun validate(book: EditBook, draft: Draft) = source { original, sha ->
         checkEdit(draft.origin == sha && book.compiled.all { it.origin == sha }, EditIssue.SOURCE)
         checkEdit(draft.text != draft.before, EditIssue.UNCHANGED)
         ZipFile(original).use { archive ->
+            val pending = book.compiled.filterNot { it.path == draft.path && it.field == draft.field } + draft
+            if (draft.isMethod) {
+                val old = archive.methodField(book, draft.path, draft.field, sha)
+                checkEdit(old.draft.before == draft.before)
+                archive.validateMethod(draft, pending)
+                return@use
+            }
             val existing = ResourceSet(archive, book.compiled)
             val info = existing.field(book, draft.path, draft.field, sha)
             checkEdit(info.draft.before == draft.before)
-            val next = book.compiled.filterNot { it.path == draft.path && it.field == draft.field } + draft
-            val candidate = ResourceSet(archive, next)
+            val candidate = ResourceSet(archive, pending)
             candidate.checkImage(draft)
             checkEdit(!candidate.bytes(draft.path).contentEquals(existing.bytes(draft.path)), EditIssue.UNCHANGED)
         }

@@ -17,7 +17,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.kniv001.apkworkbench.R
+import io.github.kniv001.apkworkbench.core.apk.ApkSource
 import io.github.kniv001.apkworkbench.core.dex.*
+import io.github.kniv001.apkworkbench.core.edit.*
 import io.github.kniv001.apkworkbench.core.workspace.*
 import kotlinx.coroutines.*
 
@@ -208,13 +210,33 @@ private fun DexList(
 private fun DexMembers(
     ws: ReadWorkspace, entry: Entry, index: Int, back: () -> Unit, openWith: () -> Unit, onFailure: (Problem) -> Unit,
 ) {
+    val host = LocalEditHost.current?.takeIf { ws.indexedSource is ApkSource && isMethodDex(entry.ref.path) }
+    val inbox = LocalFileDraft.current
+    var edit by remember(host, entry, index) { mutableStateOf<FieldInfo?>(null) }
+    var opening by remember { mutableStateOf(false) }
+    var refresh by remember { mutableIntStateOf(0) }
+    var version by remember(host, entry, refresh) { mutableStateOf<EditBook?>(null) }
+    LaunchedEffect(host, entry, refresh) {
+        if (host != null) host.run({ host.editor.load() }) { version = it }
+    }
+    val book = version
+    val savedMethods = remember(book, entry) {
+        book?.compiled.orEmpty().filter { it.path == entry.ref.path }.associateBy { it.field }
+    }
+    if (host != null) edit?.let { info ->
+        FieldEditor(host, info) { edit = null; refresh++ }
+    }
     val result = loadDex(ws, entry, index, onFailure) { detail(index) }
     val item = result.result
     Row(Modifier.fillMaxWidth().clickable(onClick = back).padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(stringResource(R.string.dex_up), color = selectionColor(), style = MaterialTheme.typography.labelLarge)
         Text(item?.owner?.name ?: "#$index", Modifier.weight(1f).padding(start = 12.dp).testTag("dexOwner"),
             style = MaterialTheme.typography.titleSmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        if (host != null && inbox != null) TextButton(onClick = inbox, modifier = Modifier.testTag("methodInbox")) {
+            Text(stringResource(R.string.edit_open))
+        }
     }
+    if (opening) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (item == null) return DexStatus(result.error, openWith)
     var query by rememberSaveable(index) { mutableStateOf("") }
     val jni = LocalJni.current
@@ -238,7 +260,9 @@ private fun DexMembers(
         items(filtered) { member ->
             val kind = if (member.native) "native" else stringResource(if (member.method) R.string.dex_method else R.string.dex_field)
             val offset = if (member.codeOffset == 0) "" else "  ·  0x" + member.codeOffset.toString(16)
-            DexRow(member.signature, "$kind #${member.index}$offset",
+            val saved = savedMethods[methodKey(item.owner.descriptor, member.signature)]
+            val state = if (saved == null) "" else " · " + stringResource(R.string.method_saved, book?.head?.version ?: 0)
+            DexRow(member.signature, "$kind #${member.index}$offset$state",
                 (if (member.method) "method:" else "field:") + member.index) { selected = member }
         }
     }
@@ -251,9 +275,21 @@ private fun DexMembers(
                     (if (code.units > code.words.size) " …" else "")
             }
         }
+        val key = methodKey(item.owner.descriptor, member.signature)
+        val saved = savedMethods[key]
+        val display = if (saved != null) stringResource(R.string.method_saved, book?.head?.version ?: 0) +
+            "\n" + saved.text + "\n\n" + stringResource(R.string.method_original) + "\n" else ""
         DexPopup("#" + member.index, body.result?.let {
-            item.owner.descriptor + "->" + member.signature + "\n\naccess_flags 0x" + member.access.toString(16) + "\n" + it
-        }, body.error, openWith, onJni = if (member.native && jni != null) ({
+            item.owner.descriptor + "->" + member.signature + "\n\n" + display + "access_flags 0x" + member.access.toString(16) + "\n" + it
+        }, body.error, openWith, onEdit = if (host != null && body.result != null && member.codeOffset != 0 &&
+            !member.signature.startsWith("<") && !opening) ({
+            selected = null
+            opening = true
+            host.run({ host.editor.resources.inspect(host.editor.load(), entry.ref.path, key) }, {
+                opening = false
+                host.error = it
+            }) { edit = it; opening = false }
+        }) else null, onJni = if (member.native && jni != null) ({
             selected = null
             jni.declaration(entry, index, member.index)
         }) else null) { selected = null }
@@ -262,7 +298,7 @@ private fun DexMembers(
 
 @Composable
 private fun DexPopup(title: String, text: String?, error: DexProblem?, openWith: () -> Unit,
-    onJni: (() -> Unit)? = null, close: () -> Unit,
+    onJni: (() -> Unit)? = null, onEdit: (() -> Unit)? = null, close: () -> Unit,
 ) {
     AlertDialog(onDismissRequest = close, title = { Text(title) }, text = {
         if (text == null) DexStatus(error) { close(); openWith() }
@@ -270,6 +306,9 @@ private fun DexPopup(title: String, text: String?, error: DexProblem?, openWith:
             Text(text, Modifier.verticalScroll(rememberScrollState()), fontFamily = FontFamily.Monospace)
         }
     }, dismissButton = {
+        if (onEdit != null) TextButton(onClick = onEdit, modifier = Modifier.testTag("editMethod")) {
+            Text(stringResource(R.string.method_edit))
+        }
         if (onJni != null) TextButton(onClick = onJni, modifier = Modifier.testTag("dexJni")) {
             Text(stringResource(R.string.jni_link))
         }

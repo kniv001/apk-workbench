@@ -50,6 +50,7 @@ dependencies {
     implementation(coroutinesBom)
     implementation(composeBom)
     implementation(libs.apksig)
+    implementation(libs.dexlib)
     implementation(libs.activity.compose)
     implementation(libs.viewmodel)
     implementation(libs.coroutines.android)

@@ -24,7 +24,7 @@ internal data class DexMember(val method: Boolean, val index: Int, val signature
 }
 internal data class DexDetail(val owner: DexClass, val parent: String?, val interfaces: List<String>,
     val access: Int, val members: List<DexMember>)
-internal data class DexBody(val registers: Int, val inputs: Int, val outputs: Int, val units: Int, val words: List<Int>)
+internal data class DexBody(val registers: Int, val inputs: Int, val outputs: Int, val units: Int, val words: List<Int>, val tries: Int, val debugOffset: Int)
 
 /** One short-lived decoder per request. No class loading, materialized bytecode graph or unbounded seeks. */
 internal class DexReader(
@@ -272,7 +272,7 @@ internal class DexReader(
         val units = uint(at + 12)
         dexCheck(units <= (length - at - 16) / 2 && short(at) >= short(at + 2))
         return DexBody(short(at), short(at + 2), short(at + 4), units,
-            List(minOf(units, 64)) { short(at + 16 + it * 2) })
+            List(minOf(units, 64)) { short(at + 16 + it * 2) }, short(at + 6), uint(at + 8))
     }
 
     fun verify() = source.verifySnapshot(cancelled)

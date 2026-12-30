@@ -2,9 +2,9 @@
     <string name="patch_invalid">这个值或资源结构暂不支持写入。请核对单位、颜色或包内图片路径。</string>
     <string name="patch_failed">候选包复读失败，未替换上次验证的文件。</string>
     <string name="patch_verify">验证候选 APK</string>
-    <string name="patch_confirm">仅组装 V%1$d 中下列已保存的资源。排除草稿和普通文本修改。复读通过后可选择签名导出。</string>
+    <string name="patch_confirm">仅组装 V%1$d 中下列已保存的资源与方法修改。排除草稿和普通文本修改。复读通过后可选择签名导出。</string>
     <string name="patch_verified">V%1$d · 复读通过</string>
-    <string name="patch_report">%1$d B · 已核对 %2$d 项未选内容\n资源表未压缩且已对齐。未签名，仅保留在本机缓存。</string>
+    <string name="patch_report">%1$d B · 已核对 %2$d 项未选内容\n已复读所选修改。未签名，仅保留在本机缓存。</string>
     <string name="patch_more">资源操作</string>
     <string name="patch_tip">长按尺寸、颜色或图片配置进行编辑</string>
     <string name="patch_local">局部属性</string>
@@ -25,4 +25,12 @@
     <string name="sign_done">已导出并核验</string>
     <string name="sign_note">使用本机工程密钥签名，在所选目录新建 APK。包名保持不变，无法覆盖证书不同的已安装应用。移除工程或清除数据会丢失密钥。</string>
     <string name="sign_receipt">%1$s\n%2$d B · v2 / v3 签名与工程证书一致，已复读导出文件。</string>
+    <string name="method_edit">编辑方法</string>
+    <string name="method_original">原始指令</string>
+    <string name="method_saved">已保存 · V%1$d</string>
+    <string name="method_unsupported">此方法仅可查看。支持 2 MiB 以内标准 DEX 中的短直线方法，类型限 int、String 和 void，不能含调用、分支或异常处理。</string>
+    <string name="method_syntax">请核对 .locals、寄存器类型、常量范围及末尾的返回指令。仅支持列表中的直线指令。</string>
+    <string name="method_help">v 局部寄存器 · p 参数 · 十进制常量</string>
+    <string name="method_operations">支持的指令</string>
+    <string name="method_hint">最多 16 个寄存器、32 条指令（64 个代码单元）。签名固定，每行一条指令，参数从 p0 开始。实例方法的 p0 保留给自身。保存会替换方法体并移除该方法原有的调试行号。</string>
 </resources>

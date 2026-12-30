@@ -55,7 +55,7 @@ private fun ResourceContent(
         value = null
         try {
             value = withContext(Dispatchers.IO) {
-                val approved = host?.editor?.load()?.compiled.orEmpty()
+                val approved = host?.editor?.load()?.compiled.orEmpty().filterNot { it.isMethod }
                 if (approved.isNotEmpty()) host?.editor?.resources?.checkSource(approved.first().origin) { !isActive }
                 ResourceReader(workspace) { !isActive }.open(entry, approved)
             }

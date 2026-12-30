@@ -17,7 +17,7 @@ import io.github.kniv001.apkworkbench.R
 import io.github.kniv001.apkworkbench.core.edit.*
 import io.github.kniv001.apkworkbench.core.resources.TABLE_FILE
 
-internal val Draft.caption get() = "./" + path + if (field.isEmpty()) "" else "\n" + field
+internal val Draft.caption get() = "./" + path + if (field.isEmpty()) "" else "\n" + field.removePrefix("dex:")
 
 @Composable
 internal fun ResourceActions() {
@@ -48,10 +48,15 @@ internal fun FieldEditor(host: EditHost, info: FieldInfo, close: () -> Unit) {
     ) {
         Surface(modifier = Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding().imePadding()) {
-                val title = if (info.draft.path == TABLE_FILE) R.string.patch_shared else R.string.patch_local
+                val title = when {
+                    info.draft.isMethod -> R.string.method_edit
+                    info.draft.path == TABLE_FILE -> R.string.patch_shared
+                    else -> R.string.patch_local
+                }
                 EditBar(stringResource(title), back)
-                FieldDetails(info, buffer)
-                EditorBody(buffer, false, onSave = { close() })
+                if (info.draft.isMethod) MethodDetails(info.draft) else FieldDetails(info, buffer)
+                EditorBody(buffer, false, inbox = if (info.draft.isMethod) LocalFileDraft.current else null,
+                    onSave = { close() })
             }
         }
     }
@@ -59,11 +64,37 @@ internal fun FieldEditor(host: EditHost, info: FieldInfo, close: () -> Unit) {
 
 @Composable
 internal fun FieldScope(host: EditHost, draft: Draft, buffer: TextBuffer) {
+    if (draft.isMethod) return MethodDetails(draft)
     var info by remember(draft) { mutableStateOf<FieldInfo?>(null) }
     LaunchedEffect(draft) {
         host.run({ host.editor.resources.inspect(host.editor.load(), draft.path, draft.field) }) { info = it }
     }
     info?.let { FieldDetails(it, buffer) }
+}
+
+@Composable
+private fun MethodDetails(draft: Draft) {
+    var help by remember { mutableStateOf(false) }
+    Column(Modifier.padding(horizontal = 16.dp)) {
+        Text(draft.field.removePrefix("dex:"), color = selectionColor(), style = MaterialTheme.typography.labelLarge,
+            maxLines = 3, overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.method_help), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = { help = true }) { Text(stringResource(R.string.method_operations)) }
+        }
+    }
+    if (help) AlertDialog(onDismissRequest = { help = false }, title = { Text(stringResource(R.string.method_operations)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(stringResource(R.string.method_hint))
+                Text(".locals 1\nconst/4 v0, 3\nreturn v0\n\n" +
+                    "const/4 · const/16 · const · const-string\nmove · move-object · neg-int\n" +
+                    "add-int · sub-int · mul-int   (/2addr)\nadd-int · mul-int   (/lit8 · /lit16)\n" +
+                    "return · return-object · return-void", fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+            }
+        }, confirmButton = {
+            TextButton(onClick = { help = false }) { Text(stringResource(R.string.close)) }
+        })
 }
 
 @Composable

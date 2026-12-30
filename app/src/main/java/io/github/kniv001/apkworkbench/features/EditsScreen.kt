@@ -125,6 +125,8 @@ internal fun EditsScreen(host: EditHost, onClose: () -> Unit) {
 internal fun EditError(host: EditHost) {
     host.error?.let { issue ->
         val message = when (issue) {
+            EditIssue.METHOD -> R.string.method_unsupported
+            EditIssue.INSTRUCTIONS -> R.string.method_syntax
             EditIssue.RESOURCE -> R.string.patch_invalid
             EditIssue.SIGNING -> R.string.sign_error
             EditIssue.CERTIFICATE -> R.string.sign_mismatch

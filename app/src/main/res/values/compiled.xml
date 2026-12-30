@@ -2,9 +2,9 @@
     <string name="patch_invalid">Unsupported value or structure. Check the unit, color or image path.</string>
     <string name="patch_failed">Candidate verification failed. The previous file was retained.</string>
     <string name="patch_verify">Verify candidate APK</string>
-    <string name="patch_confirm">Use only the saved resources listed below from V%1$d. Drafts and text edits are excluded. Sign and export after verification.</string>
+    <string name="patch_confirm">Use only the saved resource and method changes listed below from V%1$d. Drafts and text edits are excluded. Sign and export after verification.</string>
     <string name="patch_verified">V%1$d · Verified</string>
-    <string name="patch_report">%1$d B · Unselected entries checked · %2$d\nResource table stored and aligned. Unsigned, in local cache only.</string>
+    <string name="patch_report">%1$d B · Unselected entries checked · %2$d\nSelected changes re-read. Unsigned, in local cache only.</string>
     <string name="patch_more">Resource actions</string>
     <string name="patch_tip">Hold a size, color or image variant to edit</string>
     <string name="patch_local">Local attribute</string>
@@ -25,4 +25,12 @@
     <string name="sign_done">Export verified</string>
     <string name="sign_note">Create a new APK with the local project key. The package name stays the same. It cannot update an app with a different certificate. Removing the project or clearing data loses this key.</string>
     <string name="sign_receipt">%1$s\n%2$d B · v2 and v3 signatures match the project certificate. Exported copy verified.</string>
+    <string name="method_edit">Edit method</string>
+    <string name="method_original">Original code</string>
+    <string name="method_saved">Saved · V%1$d</string>
+    <string name="method_unsupported">This method is read-only. Editing requires a standard DEX up to 2 MiB and a short, straight-line int, String or void method without calls or handlers.</string>
+    <string name="method_syntax">Check .locals, register types, literal ranges and the final return. Only the supported straight-line instructions can be saved.</string>
+    <string name="method_help">v = local · p = parameter · decimal literals</string>
+    <string name="method_operations">Supported instructions</string>
+    <string name="method_hint">Up to 16 registers and 32 instructions (64 code units). Keep the signature. Write one instruction per line. Reference parameters with p0, p1… For instance methods p0 is reserved. Saving replaces the body and clears its old line mapping.</string>
 </resources>

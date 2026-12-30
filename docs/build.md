@@ -39,11 +39,33 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ## DEX 只读浏览
 
 - 在项目结构点「DEX 类浏览」，多个 DEX 时先按文件路径选择。也可在文件列表直接打开有标准文件头的 `.dex`。对不匹配、损坏或暂不支持的格式，可手动选择「打开方式 → 十六进制」。结构树只按路径列出候选，尚未核对内容。
-- 支持标准小端 [DEX 格式](https://source.android.com/docs/core/runtime/dex-format) 035、037、038、039、040。每个文件最多 128 MiB。041 容器、CompactDex 和优化产物暂不支持。按需检查索引、范围、变长整数和字符串，不做全文件校验、反编译、编辑、加载或执行。
+- 支持标准小端 [DEX 格式](https://source.android.com/docs/core/runtime/dex-format) 035、037、038、039、040。每个文件最多 128 MiB。041 容器、CompactDex 和优化产物暂不支持。按需检查索引、范围、变长整数和字符串，浏览时不做全文件校验、反编译、加载或执行。方法编辑另行校验目标 DEX。
 - 搜索包名和类名，点开查看父类、接口、字段和重载方法签名。点方法查看访问标志和可用的代码项信息，最多展示开头 64 个 16 位代码单元。顶部方法 ID 数包括引用，类内仅列声明。字符串按 MUTF-8 解码。点版本号额外核对映射表，大压缩条目可能因此展开到文件尾。
 - 工作区按 64 KiB 窗口读取，单次解析另保留最多 8 个窗口，限制 256 次窗口取用与约 419 万个 UTF-16 单元。压缩条目用临时文件缓存顺序解压的前缀，窗口读取量不代表解压量。滑动按 32 行调整范围，一次最多取 96 行。筛选至多检查 65,536 个类名或前 32,768 个字符串，显示最多 512 个命中。单类最多 8,192 个声明。超限时给出提示。
 - 文件引用限定文件范围。「引用类」再附带该文件的类定义序号，点会话标签可回到对应类。离线模式可以问「有哪些 DEX 类」或引用类后问「有哪些方法」。在线工具 `inspect_dex` 只在「只读文件」权限和范围内存在 DEX 时开放，按相对路径查询类或用 `class_index` 查询成员。每次最多检查 512 项、返回 16 条，可用 `next_offset` 续查。类序号用来定位，读取授权仍以文件为单位。
 - 构建时传入 `-PdexBrowser=false` 可关闭专用入口与 DEX 查询，保留文件索引和通用查看器。运行 `python scripts/dex_fixture.py` 可重建测试用的 `browse-probe.dex`。先运行 `python scripts/export_probe.py` 再生成 DEX 样本，会额外得到 `.gradle/dex-browser.apk`，包含未压缩、压缩和截断的 DEX，仅供静态浏览。
+
+## DEX 方法编辑
+
+1. 导入自有的单个 APK，打开 `./apk/classes.dex` 或 `classes2.dex` 等根目录 DEX。进入类，点有代码的方法，再点「编辑方法」。目标由文件路径、类描述符、方法名、参数和返回类型共同确定。代码偏移只用于查看原件。
+2. 第一行 `.locals N` 声明局部寄存器数，`v0` 起为局部寄存器，`p0` 起为参数。实例方法的 `p0` 保留给自身。使用十进制整数和双引号字符串。支持的指令可在编辑页查看。修改后可从菜单查看差异，直接返回会保留草稿。
+3. 「保存」会预检并提交到工程版本。原始指令、文件和会话引用仍取自导入快照。类页的「草稿箱」可恢复未完成的编辑、撤销、重做或验证候选 APK。旧草稿须先另存到当前版本。编辑器不加载或执行导入代码。
+4. 仅支持限额内、可完整往返验证的短直线方法，参数和返回类型限 `int`、`String`，另允许 `void` 返回。最多 16 个寄存器、32 条指令、64 个代码单元。字符串最多 512 个 UTF-16 单元，不支持控制字符、引号或转义。构造器、无方法体、调用、分支、异常处理和未知指令保持只读。保留签名并移除被改方法的旧调试行号。
+5. 目标 DEX 每份上限 2 MiB、2,048 个类、16,384 个方法 ID 和 32,768 个字符串，另受浏览器解析预算限制。预检和提交都复核来源、父版本、目标原文和寄存器类型，使用 [Google dexlib2](https://github.com/google/smali) 整体重写被选 DEX。浏览未修改的文件仍按窗口读取。
+6. 验证时重新打开源包与候选。工作台的只读解码器按 [Dalvik 指令格式](https://source.android.com/docs/core/runtime/dalvik-bytecode) 解读选定方法，核对真实寄存器、操作数、常量与返回值类型。将原方法体放回候选的内存视图后，比较两边经 dexlib2 规范化的内容，核对其他方法、控制流及异常处理。再检查候选重序列化一致性，排除隐藏的额外字节。未选条目逐一比较摘要。签名前后重复复读，导出后核对文档摘要和证书。静态验证覆盖这些约束，运行结果仍需对照样本。
+
+### 双 DEX 运行对照
+
+用 `python scripts/method_fixture.py` 可重建无权限的测试夹具 `app/src/androidTest/assets/method-probe.apk`。常规构建使用已提交的夹具。导入后选择 `classes2.dex` 内的 `Calculator.score(I)I`，将原来的加 2 改成下面的方法体。
+
+```smali
+.locals 1
+mul-int/lit8 v0, p0, 3
+add-int/lit8 v0, v0, 1
+return v0
+```
+
+保存、撤销、恢复后验证候选，再签名导出。在隔离测试设备上分别启动同证书的原版和修改版，预期 `score(6)` 从 8 改为 19，重载 `score()` 保持 42。可将两包的 `classes2.dex` 分别解到临时目录，用 SDK 的 `dexdump -d` 核对。设备测试 `MethodWriteTest` 默认仅在应用私有目录验证导出并清理。传入测试参数 `-e methodProof owned` 可在离线版缓存保留两份已签名样本和界面截图，测试本身不安装样本。
 
 ## SO 只读浏览
 
@@ -90,11 +112,11 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - 在资源表中按 ID、名称或路径搜索，选择具体配置。点尺寸或颜色可编辑，长按 drawable、mipmap 的图片配置可改用表内已有的 PNG、JPEG 或 WebP 路径。图片内容不变。不同 ID 即使共享同一文件也可单独改指向。
 - 输入如 `28dp`、`27.5sp` 或 `#FF113355`。尺寸须能由 Android 复数格式精确表示。保留原资源 ID 与字符串池，不支持新增条目、改名、任意图片导入、复杂样式、语言变体或清单改写。
 - 点保存自动复核原包摘要、父版本、草稿修订和目标。未保存的修改进入「草稿箱与版本」，可从 XML 或资源表右上角菜单进入。版本变化后旧草稿需另存再核对。共享影响统计只计直接引用该 ID 的 XML 属性，不等于所有运行时使用点或特定设备最终命中数。
-- 在「草稿箱与版本」点「验证候选 APK」，核对列表后继续。只组装当前版本的已提交资源修改，排除普通文本与未提交草稿。候选不保留原签名，不会安装或发布。复读通过后原子替换应用私有缓存中的上次候选，验证失败时旧文件保留。系统可能清理缓存。
+- 在「草稿箱与版本」点「验证候选 APK」，核对列表后继续。只组装当前版本的已提交资源与 DEX 方法修改，排除普通文本与未提交草稿。候选不保留原签名，不会安装或发布。复读通过后原子替换应用私有缓存中的上次候选，验证失败时旧文件保留。系统可能清理缓存。
 
 写入与验证支持单 APK，输入上限 128 MiB，条目声明的未压缩大小合计上限 256 MiB。预检、编辑检查和候选组装使用临时源副本。请留出原包、候选及上次缓存的空间。影响统计最多扫描 1,024 份 XML 和 16 MiB 内容，显示至多 256 处引用，未完整统计时提示。只读查看沿用上面的读取预算，有已提交资源时还会流式核对来源。
 
-验证器重新打开源包和候选，核对条目集合、未选内容的摘要、选中条目中允许变化的字节位置、解析后的目标值及对齐。设备回归用新工作区再次解析。开发机可用 `aapt2 dump resources`、`aapt2 dump xmltree` 和 `zipalign -c -P 16 4` 交叉核对。实现参照 [Android 资源结构](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/libs/androidfw/include/androidfw/ResourceTypes.h) 和 [资源表打包要求](https://developer.android.com/about/versions/11/behavior-changes-11)。
+验证器重新打开源包和候选，核对条目集合、未选内容的摘要、选中资源中允许变化的字节位置、解析后的目标值及对齐。设备回归用新工作区再次解析。开发机可用 `aapt2 dump resources`、`aapt2 dump xmltree` 和 `zipalign -c -P 16 4` 交叉核对。实现参照 [Android 资源结构](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/libs/androidfw/include/androidfw/ResourceTypes.h) 和 [资源表打包要求](https://developer.android.com/about/versions/11/behavior-changes-11)。
 
 运行 `python scripts/resource_fixture.py --edit` 可重建无代码的 `edit-probe.apk`。导入后长按 `res/layout/first.xml` 的宽度，或在表中搜索 `notification_action_icon_size`，分别从原版将尺寸改到 28dp。前者只变一处，后者在两份布局中共影响四处。标准回归见 `CompiledEditsTest` 和 `ResourceWriteTest`。
 
