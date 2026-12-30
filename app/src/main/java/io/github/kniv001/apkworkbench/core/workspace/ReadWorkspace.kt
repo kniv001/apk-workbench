@@ -144,6 +144,18 @@ class ReadWorkspace private constructor(
         length: Int,
         direction: Int = 0,
         cancelled: () -> Boolean = { false },
+    ): ReadSlice = getWindow(ref, offset, length, direction, cancelled, borrow = false)
+
+    // WindowBytes exposes indexed reads only. No cache-owned array reaches a public ReadSlice.
+    internal fun decoderBytes(entry: Entry, cancelled: () -> Boolean, before: () -> Unit) =
+        WindowBytes(entry.size, BLOCK_BYTES, { start, count ->
+            val part = getWindow(entry.ref, start.toLong(), count, 0, cancelled, borrow = true)
+            if (part.total != entry.size) throw WorkspaceException(Problem.CHANGED)
+            part.bytes
+        }, before)
+
+    private fun getWindow(
+        ref: ObjectRef, offset: Long, length: Int, direction: Int, cancelled: () -> Boolean, borrow: Boolean,
     ): ReadSlice {
         checkState(cancelled)
         if (ref.snapshot != snapshot.id) throw WorkspaceException(Problem.CHANGED)
@@ -159,7 +171,7 @@ class ReadWorkspace private constructor(
             if (mounted != null && entry.size == 0L) mounted.readRange(file, 0L, 0, cancelled)
             val next = ((offset + count - 1) / BLOCK_BYTES + 1) * BLOCK_BYTES
             val prefetch = if (direction > 0 && mounted?.canReadAhead(file, next) == false) 0 else direction
-            val bytes = cache.read(entry, offset, count, prefetch) { start, size, record ->
+            val bytes = cache.read(entry, offset, count, prefetch, borrow) { start, size, record ->
                 checkState(cancelled)
                 if (mounted != null) {
                     val data = mounted.readRange(file, start, size) { closed.get() || cancelled() }

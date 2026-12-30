@@ -35,7 +35,7 @@ internal class DexReader private constructor(
 ) {
     constructor(source: ReadWorkspace, entry: Entry, cancelled: () -> Boolean = { false }) :
         this(entry.size, cancelled, { source.verifySnapshot(cancelled) },
-            { before -> WindowBytes(source, entry, cancelled, before) })
+            { before -> source.decoderBytes(entry, cancelled, before) })
 
     /** Immutable transaction input. The caller owns the random-access handle. */
     constructor(size: Int, read: (Int, Int) -> ByteArray) :

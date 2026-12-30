@@ -2,45 +2,36 @@ package io.github.kniv001.apkworkbench.core.apk
 
 import io.github.kniv001.apkworkbench.core.workspace.Problem
 import io.github.kniv001.apkworkbench.core.workspace.WorkspaceException
-import java.io.Closeable
-import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
-import java.nio.file.StandardOpenOption.*
-import java.util.UUID
 import java.util.zip.CRC32
 import java.util.zip.DataFormatException
 import java.util.zip.Inflater
 
-/**
- * One incremental DEFLATE stream per active workspace. Keep a prefix on private
- * storage so a backward seek never has to re-inflate it. The channel owns
- * its scratch file and deletes it on close, including on cancellation.
- */
-internal class DeflateCursor(
-    val entry: ApkEntry, private val start: Long, cacheDir: File,
-) : Closeable {
-    private val prefix = anonymousFile(cacheDir)
+/** Append to a private seekable prefix. Compressed input belongs to this cursor, even between seeks. */
+internal class DeflateCursor(private val entry: ApkEntry, private val start: Long) : AutoCloseable {
+    private val input = ByteArray(16384)
+    private val buffer = ByteArray(16384)
     private val inflater = Inflater(true)
     private val crc = CRC32()
     private var consumed = 0L
     var expanded = 0L
         private set
 
-    fun read(
-        reader: ArchiveReader, offset: Long, size: Int, cancelled: () -> Boolean, produced: (Int) -> Unit,
-    ): ByteArray {
-        val end = offset + size
+    fun expand(
+        prefix: FileChannel, reader: ArchiveReader, end: Long, cancelled: () -> Boolean, produced: (Int) -> Unit,
+    ) {
         checkApk(end <= MAX_PREFIX, Problem.APK_PREFIX)
-        val buffer = ByteArray(16384)
+        if (end <= expanded && (end < entry.size || inflater.finished())) return
         prefix.position(expanded)
         while (expanded < end || (end == entry.size && !inflater.finished())) {
             stopIf(cancelled)
             if (inflater.needsInput()) {
                 val count = minOf(16384L, entry.packed - consumed).toInt()
                 checkApk(count > 0, Problem.APK_ENTRY)
-                inflater.setInput(reader.read(start + consumed, count, cancelled))
+                reader.readInto(start + consumed, input, count, cancelled)
+                inflater.setInput(input, 0, count)
                 consumed += count
             }
             val n = try {
@@ -65,26 +56,11 @@ internal class DeflateCursor(
             }
         }
         stopIf(cancelled)
-        val result = ByteArray(size)
-        prefix.position(offset)
-        val input = ByteBuffer.wrap(result)
-        while (input.hasRemaining()) {
-            if (prefix.read(input) <= 0) throw IOException("Scratch read failed")
-        }
-        return result
     }
 
-    override fun close() {
-        inflater.end()
-        prefix.close()
-    }
+    override fun close() = inflater.end()
 
     companion object {
         const val MAX_PREFIX = 128L * 1024 * 1024
-
-        private fun anonymousFile(cacheDir: File): FileChannel = FileChannel.open(
-            File(cacheDir, "awb-inflate-${UUID.randomUUID()}.part").toPath(),
-            READ, WRITE, CREATE_NEW, DELETE_ON_CLOSE,
-        )
     }
 }

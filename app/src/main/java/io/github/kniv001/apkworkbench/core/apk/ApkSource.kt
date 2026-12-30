@@ -8,7 +8,10 @@ import java.util.concurrent.locks.ReentrantLock
 import java.util.zip.CRC32
 import kotlin.concurrent.withLock
 
-internal data class ApkStats(val archiveBytes: Long, val inflatedBytes: Long, val temporaryBytes: Long)
+internal data class ApkStats(
+    val archiveBytes: Long, val inflatedBytes: Long, val temporaryBytes: Long,
+    val mappedBytes: Long, val reusedBytes: Long, val mappings: Long, val fallbacks: Long, val evictions: Long,
+)
 
 /** The workspace owns the root. APK paths never become paths on the host filesystem. */
 internal class ApkSource private constructor(
@@ -26,7 +29,9 @@ internal class ApkSource private constructor(
     private val lock = ReentrantLock()
     private val epoch = AtomicLong()
     private val inflated = AtomicLong()
-    private var cursor: DeflateCursor? = null
+    private val meter = PageMeter()
+    private var directStored = false
+    private val pages = LinkedHashMap<ApkEntry, EntryPages>(4, 0.75f, true)
     private val invalid = HashSet<String>()
     private var checked: ApkEntry? = null
     private var through = 0L
@@ -91,7 +96,7 @@ internal class ApkSource private constructor(
 
     override fun readFresh(child: Child, count: Int) = lock.withLock {
         // A draft must not reuse a previously inflated prefix, even for a backward seek.
-        discard()
+        contents[child.key]?.let { remove(it) }
         readRange(child, 0, count) { false }
     }
 
@@ -111,12 +116,30 @@ internal class ApkSource private constructor(
                 }
                 val entry = contents[child.key] ?: throw WorkspaceException(Problem.UNSAFE)
                 checkApk(child.key !in invalid, Problem.APK_ENTRY)
-                checkApk(offset >= 0 && count in 0..BLOCK_BYTES && offset + count <= entry.size, Problem.RANGE)
+                checkApk(offset >= 0 && count in 0..BLOCK_BYTES && offset <= entry.size - count, Problem.RANGE)
                 open().use { handle ->
                     val reader = reader(handle)
-                    val start = directory.payload(entry, reader, stopped)
+                    val dex = entry.size in (512L * 1024 + 1)..DeflateCursor.MAX_PREFIX &&
+                        entry.path.endsWith(".dex", ignoreCase = true)
+                    val aligned = offset % BLOCK_BYTES == 0L && count.toLong() == minOf(entry.size - offset, BLOCK_BYTES.toLong())
+                    fun direct() = reader.read(directory.payload(entry, reader, stopped) + offset, count, stopped)
+                    if (entry.method == 8) checkApk(offset + count <= DeflateCursor.MAX_PREFIX, Problem.APK_PREFIX)
+                    val bytes = if (entry.method == 0 && (!dex || !aligned || directStored)) {
+                        direct()
+                    } else try {
+                        val page = cached(entry, reader, stopped, dex)
+                        reserve(entry, page.growth(offset, count))
+                        page.read(reader, offset, count, stopped) { inflated.addAndGet(it.toLong()) }
+                    } catch (error: IOException) {
+                        if (entry.method != 0) throw error
+                        // A full cache volume must not disable ordinary positional ZIP reads.
+                        remove(entry)
+                        directStored = true
+                        meter.fallbacks++
+                        direct()
+                    }
+                    stopIf(stopped)
                     if (entry.method == 0) {
-                        val bytes = reader.read(start + offset, count, stopped)
                         // Only claim an entry CRC check after a contiguous read from byte zero.
                         if (offset == 0L) {
                             checked = entry
@@ -128,21 +151,15 @@ internal class ApkSource private constructor(
                             through += count
                             if (through == entry.size) checkApk(crc.value == entry.crc, Problem.APK_ENTRY)
                         }
-                        bytes
-                    } else {
-                        if (cursor?.entry != entry) {
-                            discard()
-                            cursor = DeflateCursor(entry, start, cache)
-                        }
-                        cursor!!.read(reader, offset, count, stopped) { inflated.addAndGet(it.toLong()) }
                     }
+                    bytes
                 }
             } catch (error: WorkspaceException) {
                 if (error.problem == Problem.APK_ENTRY) invalid.add(child.key)
-                discard()
+                contents[child.key]?.let { remove(it) }
                 throw error
             } catch (error: IOException) {
-                discard()
+                contents[child.key]?.let { remove(it) }
                 throw error
             } finally {
                 if (epoch.get() != generation) discard()
@@ -191,11 +208,39 @@ internal class ApkSource private constructor(
         }
     }
 
-    fun stats() = lock.withLock { ApkStats(reads.get(), inflated.get(), cursor?.expanded ?: 0) }
+    fun stats() = lock.withLock {
+        ApkStats(reads.get(), inflated.get(), pages.values.sumOf { it.bytes }, meter.mappedBytes,
+            meter.reusedBytes, meter.mappings, meter.fallbacks, meter.evictions)
+    }
+
+    private fun cached(entry: ApkEntry, reader: ArchiveReader, stopped: () -> Boolean, dex: Boolean): EntryPages {
+        pages[entry]?.let { return it }
+        val start = directory.payload(entry, reader, stopped)
+        // Keep one ordinary cursor alongside up to three DEX entries, all sharing the disk cap.
+        val group = pages.values.filter { it.dex == dex }
+        val limit = if (dex) 3 else 1
+        if (group.size >= limit) remove(group.first().entry, evict = true)
+        return EntryPages(entry, start, cache, dex, meter).also { pages[entry] = it }
+    }
+
+    private fun reserve(entry: ApkEntry, growth: Long) {
+        checkApk(growth <= DeflateCursor.MAX_PREFIX, Problem.APK_PREFIX)
+        while (pages.values.sumOf { it.bytes } + growth > DeflateCursor.MAX_PREFIX) {
+            val victim = pages.keys.firstOrNull { it != entry } ?: throw WorkspaceException(Problem.APK_PREFIX)
+            remove(victim, evict = true)
+        }
+    }
+
+    private fun remove(entry: ApkEntry, evict: Boolean = false) {
+        val old = pages.remove(entry) ?: return
+        if (evict) meter.evictions++
+        try { old.close() } catch (_: IOException) { /* Already unlinked. */ }
+    }
+
     private fun discard() {
-        val old = cursor
-        cursor = null
-        try { old?.close() } catch (_: IOException) { /* Already unlinked. */ }
+        pages.keys.toList().forEach { remove(it) }
+        checked = null
+        directStored = false
     }
 
     override fun trim() {

@@ -41,7 +41,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - 在项目结构点「DEX 类浏览」，多个 DEX 时先按文件路径选择。也可在文件列表直接打开有标准文件头的 `.dex`。对不匹配、损坏或暂不支持的格式，可手动选择「打开方式 → 十六进制」。结构树只按路径列出候选，尚未核对内容。
 - 支持标准小端 [DEX 格式](https://source.android.com/docs/core/runtime/dex-format) 035、037、038、039、040。每个文件最多 128 MiB。041 容器、CompactDex 和优化产物暂不支持。按需检查索引、范围、变长整数和字符串，浏览时不做全文件校验、反编译、加载或执行。方法编辑另行校验目标 DEX。
 - 搜索包名和类名，点开查看父类、接口、字段和重载方法签名。点方法查看访问标志和可用的代码项信息，最多展示开头 64 个 16 位代码单元。顶部方法 ID 数包括引用，类内仅列声明。字符串按 MUTF-8 解码。点版本号额外核对映射表，大压缩条目可能因此展开到文件尾。
-- 工作区按 64 KiB 窗口读取，单次解析另保留最多 8 个窗口，限制 256 次窗口取用与约 419 万个 UTF-16 单元。压缩条目用临时文件缓存顺序解压的前缀，窗口读取量不代表解压量。滑动按 32 行调整范围，一次最多取 96 行。筛选至多检查 65,536 个类名或前 32,768 个字符串，显示最多 512 个命中。单类最多 8,192 个声明。超限时给出提示。
+- 工作区按 64 KiB 窗口读取，单次解析只读借用最多 8 个窗口，限制 256 次窗口取用与约 419 万个 UTF-16 单元。DEX 的压缩前缀和未压缩页在同一工作区内复用，窗口读取量与顺序解压量分别计量。滑动按 32 行调整范围，一次最多取 96 行。筛选至多检查 65,536 个类名或前 32,768 个字符串，显示最多 512 个命中。单类最多 8,192 个声明。超限时给出提示。
 - 文件引用限定文件范围。「引用类」再附带该文件的类定义序号，点会话标签可回到对应类。离线模式可以问「有哪些 DEX 类」或引用类后问「有哪些方法」。在线工具 `inspect_dex` 只在「只读文件」权限和范围内存在 DEX 时开放，按相对路径查询类或用 `class_index` 查询成员。每次最多检查 512 项、返回 16 条，可用 `next_offset` 续查。类序号用来定位，读取授权仍以文件为单位。
 - 构建时传入 `-PdexBrowser=false` 可关闭专用入口与 DEX 查询，保留文件索引和通用查看器。运行 `python scripts/dex_fixture.py` 可重建测试用的 `browse-probe.dex`。先运行 `python scripts/export_probe.py` 再生成 DEX 样本，会额外得到 `.gradle/dex-browser.apk`，包含未压缩、压缩和截断的 DEX，仅供静态浏览。
 
@@ -62,7 +62,41 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - 同一进程仅运行一组重写。大文件仍需载入完整输入。重写输出和延后排列的代码段分别使用限长的私有临时文件，代码段用 64 KiB 缓冲复制。超过 512 KiB 时预检执行一次完整试写，独立解码新方法，核对版本、访问标志、指令、引用、类型和校验和。对小文件同时核对整个方法图。正式生成候选及签名前后始终完整核对。复读先保存原件的规范化摘要和所选方法体的独立副本，再读取候选，避免同时保留两份完整输入。
 - 提交时重新核对原包摘要。仅当草稿、父版本和已提交修改全部一致时，才复用一次成功预检。生成候选及签名导出时仍从归档独立复读。候选可能因新增引用或重排而增大，结果也须满足预算。修改前请预留原包副本、候选和临时 DEX 的存储空间。
 
-#### MuMu 复现
+#### 随机访问和只读映射
+
+- 打开 APK 只建目录。工作区的 64 KiB 页共用 4 MiB 内存缓存。DEX 解码器可直接读取完整缓存页，普通窗口调用仍返回私有副本。
+- 大于 512 KiB 且不超过 128 MiB 的 `.dex` 以工作区挂载和 ZIP 条目为单位复用私有临时文件。未压缩条目按偏移读原包，把实际读到的页紧凑追加，复访按页号定位。私有存储不可用时，未压缩条目退回直接读取。压缩条目各自保留 DEFLATE 状态，首次跳到远处仍需顺序解压到目标，回跳只读已有前缀。只有展开至末尾并核对长度和 CRC 后才完成整条校验。
+- 最多保留 3 个大 DEX 和 1 个普通压缩条目，合计最多 128 MiB 临时数据。空间不足时优先淘汰最近最少使用的其他条目。切换文件可以复用缓存，关闭工作区、收到内存回收通知、来源失效或权限撤销时释放。缓存不跨挂载持久化。
+- 映射使用 `FileChannel.map(READ_ONLY)`，每段最多 256 KiB，每条目最多持有 8 段。只映射已写入的私有文件和编辑事务内的稳定快照，避免外部文档被截短后访问无效地址。映射不可用时退回按偏移读取。Windows JVM 直接按偏移读，以便及时删除临时文件。清空引用后实际解除映射的时间由运行时决定。
+- 仅复用浏览数据。预检、候选检查和导出保持独立的来源校验和复读，修改不会写入映射或原 APK。
+
+#### MuMu 随机访问复现
+
+先安装离线调试版和测试包。以下脚本生成带相同 DEX 负载的未压缩与压缩归档。测试使用本地生成的样本，不运行其中的代码。
+
+```powershell
+python scripts/method_fixture.py --profile code --large 1336
+python scripts/method_fixture.py --profile annotations --large 1049
+python scripts/method_fixture.py --profile mixed --large 1336
+python scripts/dex_access_fixture.py
+python scripts/dex_access_fixture.py --mixed
+$serial = '127.0.0.1:7555'
+$pkg = 'io.github.kniv001.apkworkbench'
+foreach ($variant in 'stored','compressed','stored-mixed','compressed-mixed') {
+    $transfer = '/data/local/tmp/awb-' + [guid]::NewGuid().ToString('N') + '.apk'
+    adb -s $serial push ".gradle/large-dex/access-$variant.apk" $transfer
+    adb -s $serial shell "cat $transfer | run-as $pkg sh -c 'cat > cache/access-probe.apk'"
+    adb -s $serial shell rm -f $transfer
+    adb -s $serial shell am instrument -w -e dexProbe access -e class "$pkg.LargeDexTest" "$pkg.test/androidx.test.runner.AndroidJUnitRunner"
+    adb -s $serial exec-out run-as $pkg cat cache/access-stats.txt | Set-Content ".gradle/large-dex/access-$variant.txt" -Encoding utf8
+}
+```
+
+每组重新挂载 3 次，保留系统页缓存。`first` 为首批 16 个类，`target` 为切回并定位一个方法，`repeat` 为重复定位 20 次，`random` 为 96 次随机类及指令读取，`alternate` 和 `revisit` 为相同顺序的 96 次跨 DEX 4 KiB 读取，`tail` 检查末尾映射表，`rebuild` 验证回收后能重建。每次读之前重新创建解码器或请求工作区窗口。挂载、界面渲染和文件选择耗时不计入首批类读取。
+
+`us` 是阶段总微秒，`median` 和 `p95` 是本轮单次请求的微秒数。`archive`、`inflated`、`window`、`mapped`、`reused` 分别计原包读取、解压输出、工作区新加载、映射提供、复用私有文件的逻辑字节数。它们可能重叠，均无法直接换算成物理磁盘 I/O。`disk` 计当前有效临时内容，`resident` 计工作区缓存数据。堆和进程 PSS 记录起始和采样峰值（KiB），约 10 ms 采样一次，包含阶段首尾，可能漏掉短峰值。
+
+#### MuMu 编辑复现
 
 先构建并安装离线调试版及测试包。以下 PowerShell 命令在本地生成带 3,940 个额外类的测试包。样本和计量结果留在本地，常规设备回归使用内置小样本。
 

@@ -7,6 +7,8 @@ import com.android.tools.smali.dexlib2.writer.pool.DexPool
 import io.github.kniv001.apkworkbench.core.apk.ApkDirectory
 import io.github.kniv001.apkworkbench.core.apk.ApkHandle
 import io.github.kniv001.apkworkbench.core.apk.ArchiveReader
+import io.github.kniv001.apkworkbench.core.apk.MappedPages
+import io.github.kniv001.apkworkbench.core.apk.PageMeter
 import io.github.kniv001.apkworkbench.core.dex.DexReader
 import java.io.*
 import java.security.MessageDigest
@@ -59,10 +61,11 @@ internal fun <T> ZipFile.inspectDex(path: String, read: (DexReader) -> T): T {
     requireMethod(row.size in 112L..MethodBudget.maxBytes())
     if (row.size <= MEMORY_DEX) return withMethodDex(methodBytes(path), read)
     fun inspect(file: File, offset: Long): T = RandomAccessFile(file, "r").use { input ->
+        // The archive and the expanded file are private and stable for the entire transaction.
+        val pages = MappedPages(input.channel, offset, PageMeter())
         val dex = DexReader(row.size.toInt()) { at, count ->
             MethodMeter.current.get()?.pages += count
-            input.seek(offset + at)
-            ByteArray(count).also { input.readFully(it) }
+            pages.read(at.toLong(), count, row.size)
         }
         dex.checkEditingBudget(row.size.toInt())
         read(dex)

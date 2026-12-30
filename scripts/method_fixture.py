@@ -19,8 +19,8 @@ def main():
     mode.add_argument("--flow", action="store_true", help="Build the branch and invoke sample")
     mode.add_argument("--dispatch", action="store_true", help="Build the three-DEX switch and catch sample")
     mode.add_argument("--large", type=int, metavar="CLASSES", help="Add 1..5000 payload classes to classes2.dex")
-    parser.add_argument("--profile", choices=("strings", "code", "annotations"), default="strings",
-                        help="Generate referenced strings, arithmetic bodies, or runtime annotation arrays")
+    parser.add_argument("--profile", choices=("strings", "code", "annotations", "mixed"), default="strings",
+                        help="Generate literals, arithmetic bodies, runtime annotations, or arithmetic plus long strings")
     parser.add_argument("--stored", action="store_true", help="Store the generated DEX without compression")
     args = parser.parse_args()
     if args.large is not None and not 1 <= args.large <= 5000:
@@ -137,7 +137,10 @@ public class Calculator {
                     if args.profile == "strings":
                         value = hashlib.shake_256(str(i).encode("ascii")).hexdigest(960)
                         print(f'static String text() {{ return "{value}"; }}', file=payload)
-                    elif args.profile == "code":
+                    elif args.profile in ("code", "mixed"):
+                        if args.profile == "mixed":
+                            value = hashlib.shake_256(str(i).encode("ascii")).hexdigest(18850)
+                            print(f'static String text() {{ return "{value}"; }}', file=payload)
                         for j in range(4):
                             print(f"static int calc{j}(int x) {{", file=payload)
                             for n in range(256):

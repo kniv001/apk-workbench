@@ -20,6 +20,7 @@ class ApkWorkspaceTest {
     private var version = "v1"
     private var granted = true
     private val data = ByteArray(500000) { (it * 37).toByte() }
+    private val dexData by lazy { ByteArray(13 * BLOCK_BYTES + 37) { (it * 29 + it / BLOCK_BYTES).toByte() } }
     private val marker = "AndroidManifest.xml"
 
     private fun pack(vararg paths: String, manifest: Boolean = true, comment: Boolean = false) {
@@ -30,10 +31,11 @@ class ApkWorkspaceTest {
                     path.endsWith('/') || path == "empty" -> byteArrayOf()
                     path == marker -> byteArrayOf(3, 0, 8, 0)
                     path.endsWith(".bin") -> data
+                    path.endsWith(".dex") -> dexData
                     else -> path.toByteArray()
                 }
                 val entry = ZipEntry(path)
-                if (path == "raw.bin" || path.endsWith(".txt")) {
+                if (path == "raw.bin" || path == "raw.dex" || path.endsWith(".txt")) {
                     entry.method = ZipEntry.STORED
                     entry.size = bytes.size.toLong()
                     entry.crc = CRC32().apply { update(bytes) }.value
@@ -189,5 +191,134 @@ class ApkWorkspaceTest {
         }
         open().use { ws -> assertEquals(3, ws.snapshot.entries.size) }
         assertEquals(listOf(archive), folder.root.listFiles()!!.toList())
+    }
+
+    private fun ApkSource.page(path: String, block: Int): ByteArray {
+        val at = block * BLOCK_BYTES
+        return readRange(Child(path, "apk/$path", false), at.toLong(),
+            minOf(BLOCK_BYTES, dexData.size - at)) { false }
+    }
+
+    @Test fun interleavedDexEntriesReuseIndependentPrefixesAndResumeAtTheHighWaterMark() {
+        pack("classes.dex", "classes2.dex", "raw.dex", "packed.bin")
+        val source = mount()
+        open(source).use { ws ->
+            val expected = dexData.copyOfRange(9 * BLOCK_BYTES, 10 * BLOCK_BYTES)
+            assertArrayEquals(expected, source.page("classes.dex", 9))
+            assertArrayEquals(expected, source.page("classes2.dex", 9))
+            ws.read(ws.ref("packed.bin"))
+            val before = source.stats()
+            val earlier = dexData.copyOfRange(BLOCK_BYTES, 2 * BLOCK_BYTES)
+            assertArrayEquals(earlier, source.page("classes.dex", 1))
+            assertArrayEquals(earlier, source.page("classes2.dex", 1))
+            val after = source.stats()
+            assertEquals(before.archiveBytes, after.archiveBytes)
+            assertEquals(before.inflatedBytes, after.inflatedBytes)
+            assertEquals(2L * BLOCK_BYTES, after.reusedBytes - before.reusedBytes)
+            source.page("classes.dex", 12)
+            assertEquals(3L * BLOCK_BYTES, source.stats().inflatedBytes - after.inflatedBytes)
+            assertArrayEquals(dexData.takeLast(37).toByteArray(), source.page("classes.dex", 13))
+            val last = dexData.takeLast(37).toByteArray()
+            assertArrayEquals(last, source.page("raw.dex", 13))
+            assertArrayEquals(expected, source.page("raw.dex", 9))
+            assertArrayEquals(earlier, source.page("raw.dex", 1))
+            val stored = source.stats()
+            assertArrayEquals(expected, source.page("raw.dex", 9))
+            assertArrayEquals(last, source.page("raw.dex", 13))
+            assertArrayEquals(earlier, source.page("raw.dex", 1))
+            assertEquals(stored.archiveBytes, source.stats().archiveBytes)
+            assertEquals(stored.temporaryBytes, source.stats().temporaryBytes)
+            assertEquals(0L, source.stats().evictions)
+            ws.trim()
+            assertEquals(0L, source.stats().temporaryBytes)
+            source.page("classes.dex", 1)
+            assertEquals(2L * BLOCK_BYTES, source.stats().temporaryBytes)
+        }
+        assertEquals(0L, source.stats().temporaryBytes)
+    }
+
+    @Test fun leastRecentlyUsedDexIsReleasedAndCanBeRebuilt() {
+        pack("one.dex", "two.dex", "three.dex", "four.dex")
+        val source = mount()
+        open(source).use {
+            for (name in listOf("one", "two", "three", "one", "four")) source.page("$name.dex", 5)
+            assertEquals(1L, source.stats().evictions)
+            assertEquals(18L * BLOCK_BYTES, source.stats().temporaryBytes)
+            val before = source.stats().inflatedBytes
+            source.page("one.dex", 1)
+            assertEquals(before, source.stats().inflatedBytes)
+            source.page("two.dex", 1)
+            assertEquals(before + 2L * BLOCK_BYTES, source.stats().inflatedBytes)
+            assertEquals(2L, source.stats().evictions)
+        }
+    }
+
+    @Test fun staleOrRevokedMountCannotReuseDexPages() {
+        pack("classes.dex", "raw.dex")
+        for (problem in listOf(Problem.CHANGED, Problem.REVOKED)) {
+            val source = mount()
+            open(source).use { ws ->
+                ws.read(ws.ref("classes.dex"))
+                ws.read(ws.ref("raw.dex"))
+                assertEquals(2L * BLOCK_BYTES, source.stats().temporaryBytes)
+                if (problem == Problem.CHANGED) version = "v2" else granted = false
+                expect(problem) { ws.read(ws.ref("classes.dex")) }
+                assertEquals(0L, source.stats().temporaryBytes)
+                assertEquals(0, ws.stats().resident)
+            }
+        }
+    }
+
+    @Test fun brokenDexCrcOrCancellationDropsOnlyItsOwnPrefix() {
+        pack("bad.dex", "good.dex", "stop.dex")
+        val zip = archive.readBytes()
+        val central = zip.u32(zip.size - 6).toInt()
+        zip[central + 16] = (zip[central + 16].toInt() xor 1).toByte()
+        archive.writeBytes(zip)
+        val source = mount()
+        open(source).use { ws ->
+            val first = source.page("good.dex", 0)
+            ws.read(ws.ref("bad.dex"))
+            expect(Problem.APK_ENTRY) { ws.read(ws.ref("bad.dex"), dexData.size - 1L, 1) }
+            expect(Problem.APK_ENTRY) { ws.read(ws.ref("bad.dex")) }
+            assertEquals(BLOCK_BYTES.toLong(), source.stats().temporaryBytes)
+            val before = source.stats().inflatedBytes
+            expect(Problem.CANCELLED) {
+                ws.read(ws.ref("stop.dex"), dexData.size - 1L, 1) { source.stats().inflatedBytes > before }
+            }
+            assertEquals(BLOCK_BYTES.toLong(), source.stats().temporaryBytes)
+            val total = source.stats().inflatedBytes
+            assertArrayEquals(first, source.page("good.dex", 0))
+            assertEquals(total, source.stats().inflatedBytes)
+            assertEquals(dexData.last(), ws.read(ws.ref("stop.dex"), dexData.size - 1L, 1).bytes.single())
+        }
+    }
+
+    @Test fun storedDexStillReadsIfPrivateCacheIsUnavailable() {
+        pack("raw.dex")
+        val unavailable = folder.newFile("not-a-directory")
+        val source = ApkSource.mount(project.sourceKey, { ApkHandle(archive.inputStream(), version) },
+            unavailable, project.id) { false }
+        open(source).use { ws ->
+            assertArrayEquals(dexData.takeLast(37).toByteArray(), ws.read(ws.ref("raw.dex"), dexData.size - 37L, 37).bytes)
+            assertEquals(0L, source.stats().temporaryBytes)
+            assertEquals(1L, source.stats().fallbacks)
+        }
+    }
+
+    @Test fun decoderPagesCannotBeChangedThroughPublicSlices() {
+        pack("classes.dex")
+        open().use { ws ->
+            val entry = ws.snapshot.entries.single { it.ref.path.endsWith(".dex") }
+            val view = ws.decoderBytes(entry, { false }) {}
+            val expected = view[37]
+            val public = ws.window(entry.ref, 0, BLOCK_BYTES)
+            public.bytes.fill(0)
+            assertNotEquals(0, expected)
+            assertEquals(expected, view[37])
+            assertEquals(expected.toByte(), ws.read(entry.ref, 37, 1).bytes.single())
+            assertEquals(BLOCK_BYTES.toLong(), ws.stats().bytesRead)
+            assertEquals(2L, ws.stats().hits)
+        }
     }
 }

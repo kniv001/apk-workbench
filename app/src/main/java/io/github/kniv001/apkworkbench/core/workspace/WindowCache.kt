@@ -30,9 +30,9 @@ internal class WindowCache {
         offset: Long,
         length: Int,
         direction: Int,
+        borrow: Boolean,
         load: (Long, Int, (Int) -> Unit) -> ByteArray,
     ): ByteArray {
-        val output = ByteArray(length)
         val epoch = synchronized(pages) { generation }
         fun block(index: Long, speculative: Boolean): ByteArray {
             val key = Key(entry.ref, index)
@@ -59,6 +59,11 @@ internal class WindowCache {
             }
             return data
         }
+        if (borrow && direction == 0 && length > 0 && offset % BLOCK_BYTES == 0L &&
+            length.toLong() == minOf(entry.size - offset, BLOCK_BYTES.toLong())) {
+            return block(offset / BLOCK_BYTES, false)
+        }
+        val output = ByteArray(length)
         var copied = 0
         while (copied < length) {
             val pos = offset + copied
