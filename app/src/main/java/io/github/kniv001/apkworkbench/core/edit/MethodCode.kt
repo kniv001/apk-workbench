@@ -7,8 +7,6 @@ import com.android.tools.smali.dexlib2.immutable.instruction.*
 import com.android.tools.smali.dexlib2.immutable.reference.ImmutableStringReference
 
 internal fun requireMethod(ok: Boolean) = checkEdit(ok, EditIssue.METHOD)
-private fun syntax(ok: Boolean) = checkEdit(ok, EditIssue.INSTRUCTIONS)
-private fun invalid(): Nothing = throw EditFailure(EditIssue.INSTRUCTIONS)
 
 internal const val STRING_TYPE = "Ljava/lang/String;"
 internal data class MethodShape(val inputs: List<String>, val result: String) {
@@ -25,7 +23,7 @@ internal data class MethodShape(val inputs: List<String>, val result: String) {
     }
 }
 
-internal data class MethodPlan(val text: String, val code: ImmutableMethodImplementation)
+internal data class MethodPlan(val text: String, val code: ImmutableMethodImplementation, val outs: Int)
 
 private val operators = mapOf(
     "add-int" to listOf(Opcode.ADD_INT, Opcode.ADD_INT_2ADDR, Opcode.ADD_INT_LIT8, Opcode.ADD_INT_LIT16),
@@ -33,43 +31,52 @@ private val operators = mapOf(
     "sub-int" to listOf(Opcode.SUB_INT, Opcode.SUB_INT_2ADDR),
 )
 
-/** A deliberately small straight-line language. No external references, raw words or control flow. */
-internal fun MethodShape.assemble(text: String): MethodPlan {
-    syntax(text.length <= 8192)
-    val lines = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
-    syntax(lines.size in 2..33)
-    val locals = Regex("""\.locals\s+(\d{1,2})""").matchEntire(lines.first())?.groupValues?.get(1)?.toInt() ?: invalid()
+/** Instruction parsing records typed uses and writes. Only the flow pass decides whether a
+ * read is valid on every incoming path. Offsets are then laid out in 16-bit code units. */
+internal fun Declaration.assemble(text: String, declarations: Declarations): MethodPlan {
+    val (inputs, result) = shape
+    val source = MethodLines(text)
+    val locals = source.locals
     val registers = locals + inputs.size
     syntax(registers <= 16)
-    val types = (List(locals) { "" } + inputs).toMutableList()
-    val normalized = mutableListOf(".locals $locals")
     val resultCode = mutableListOf<Instruction>()
-    for ((index, line) in lines.withIndex().drop(1)) {
-        val parts = line.split(Regex("""\s+"""), limit = 2)
-        val op = parts.first()
-        val args = parts.getOrNull(1)?.split(',', limit = if (op == "const-string") 2 else 4)
-            ?.map { it.trim() }.orEmpty()
-        syntax((index == lines.lastIndex) == op.startsWith("return"))
-        fun count(n: Int) = syntax(args.size == n)
-        fun reg(i: Int, expect: String? = null): Int {
-            val name = args[i]
-            val n = name.drop(1).toIntOrNull() ?: invalid()
-            val id = when (name) {
-                "p$n" -> { syntax(n in inputs.indices); locals + n }
-                "v$n" -> { syntax(n in 0 until locals); n }
-                else -> invalid()
-            }
-            syntax(types[id] != "this" && (expect == null || types[id] == expect))
-            return id
+    var outs = 0
+
+    fun address(name: String): Int {
+        val n = name.drop(1).toIntOrNull() ?: invalid()
+        return when (name) {
+            "p$n" -> { syntax(n in inputs.indices); locals + n }
+            "v$n" -> { syntax(n in 0 until locals); n }
+            else -> invalid()
         }
+    }
+
+    for ((index, step) in source.steps.withIndex()) atLine(step.line) {
+        val op = step.op
+        val args = step.args
+        fun count(n: Int) = syntax(args.size == n)
+        fun reg(i: Int, expect: String): Int = address(args[i]).also { step.reads += it to expect }
         fun number(i: Int, min: Int, max: Int): Int {
             val value = args[i].toIntOrNull() ?: invalid()
             syntax(value in min..max && value.toString() == args[i])
             return value
         }
-        fun dest(type: String = "I") = reg(0).also { types[it] = type }
-        resultCode += when (op) {
-            "const/4", "const/16", "const" -> {
+        fun dest(type: String = "I") = address(args[0]).also {
+            syntax(inputs.getOrNull(it - locals) != "this", CodeFault.TYPE)
+            step.write = it to type
+        }
+        resultCode += when {
+            op.startsWith("if-") || op.startsWith("goto") -> step.jump(source.labels, ::reg)
+            op.startsWith("invoke-") -> step.invoke(this, declarations, locals, ::address).also {
+                outs = maxOf(outs, step.reads.size)
+            }
+            op == "move-result" || op == "move-result-object" -> {
+                count(1)
+                val type = if (op == "move-result") "I" else STRING_TYPE
+                syntax(source.steps.getOrNull(index - 1)?.result == type, CodeFault.RESULT)
+                ImmutableInstruction11x(if (type == "I") Opcode.MOVE_RESULT else Opcode.MOVE_RESULT_OBJECT, dest(type))
+            }
+            op == "const/4" || op == "const/16" || op == "const" -> {
                 count(2)
                 when (op) {
                     "const/4" -> ImmutableInstruction11n(Opcode.CONST_4, dest(), number(1, -8, 7))
@@ -77,7 +84,7 @@ internal fun MethodShape.assemble(text: String): MethodPlan {
                     else -> ImmutableInstruction31i(Opcode.CONST, dest(), number(1, Int.MIN_VALUE, Int.MAX_VALUE))
                 }
             }
-            "const-string" -> {
+            op == "const-string" -> {
                 count(2)
                 val raw = args[1]
                 syntax(raw.length in 2..514 && raw.first() == '"' && raw.last() == '"')
@@ -85,7 +92,7 @@ internal fun MethodShape.assemble(text: String): MethodPlan {
                 syntax(value.none { it.isISOControl() || it == '"' || it == '\\' })
                 ImmutableInstruction21c(Opcode.CONST_STRING, dest(STRING_TYPE), ImmutableStringReference(value))
             }
-            "move", "move-object", "neg-int" -> {
+            op == "move" || op == "move-object" || op == "neg-int" -> {
                 count(2)
                 val type = if (op == "move-object") STRING_TYPE else "I"
                 val source = reg(1, type)
@@ -96,12 +103,12 @@ internal fun MethodShape.assemble(text: String): MethodPlan {
                 }
                 ImmutableInstruction12x(opcode, dest(type), source)
             }
-            "return-void" -> {
+            op == "return-void" -> {
                 count(0)
                 syntax(result == "V")
                 ImmutableInstruction10x(Opcode.RETURN_VOID)
             }
-            "return", "return-object" -> {
+            op == "return" || op == "return-object" -> {
                 count(1)
                 syntax(result == if (op == "return") "I" else STRING_TYPE)
                 ImmutableInstruction11x(if (op == "return") Opcode.RETURN else Opcode.RETURN_OBJECT, reg(0, result))
@@ -131,9 +138,8 @@ internal fun MethodShape.assemble(text: String): MethodPlan {
                 }
             }
         }
-        normalized += (op + " " + args.joinToString(", ")).trimEnd()
     }
-    syntax(resultCode.sumOf { it.codeUnits } <= 64)
-    return MethodPlan(normalized.joinToString("\n"),
-        ImmutableMethodImplementation(registers, resultCode, emptyList(), emptyList()))
+    source.verifyFlow(inputs)
+    val code = ImmutableMethodImplementation(registers, source.resolve(resultCode), emptyList(), emptyList())
+    return MethodPlan(source.render(), code, outs)
 }

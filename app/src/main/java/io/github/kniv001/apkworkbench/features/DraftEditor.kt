@@ -122,6 +122,20 @@ internal fun ColumnScope.EditorBody(
         )
         if (dismissSidebar != null) Box(Modifier.matchParentSize().clickable(onClick = dismissSidebar))
     }
+    buffer.diagnostic?.let { detail ->
+        val reason = when (detail.fault) {
+            CodeFault.TARGET -> R.string.method_target
+            CodeFault.FLOW -> R.string.method_flow
+            CodeFault.TYPE -> R.string.method_type
+            CodeFault.CALL -> R.string.method_call
+            CodeFault.RESULT -> R.string.method_result
+            CodeFault.FORMAT -> R.string.method_syntax
+        }
+        val message = stringResource(reason)
+        Text(if (detail.line > 0) stringResource(R.string.method_line, detail.line, message) else message,
+            Modifier.padding(horizontal = 16.dp, vertical = 6.dp).testTag("methodDiagnostic"),
+            color = colors.error, style = MaterialTheme.typography.bodySmall)
+    }
     HorizontalDivider()
     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {

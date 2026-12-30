@@ -53,6 +53,8 @@ internal class TextBuffer(private val host: EditHost, initial: Draft) {
         private set
     var busy by mutableStateOf(false)
         private set
+    var diagnostic by mutableStateOf<Diagnostic?>(null)
+        private set
     var oversize by mutableStateOf(false)
         private set
     val changed get() = text != draft.before
@@ -62,7 +64,10 @@ internal class TextBuffer(private val host: EditHost, initial: Draft) {
     fun type(value: String) {
         if (busy) return
         oversize = value.length > TEXT_LIMIT || value.toByteArray().size > TEXT_LIMIT
-        if (!oversize) text = value
+        if (!oversize) {
+            text = value
+            diagnostic = null
+        }
     }
 
     // Always use the most recently persisted revision, including earlier queued keystrokes.
@@ -102,14 +107,21 @@ internal class TextBuffer(private val host: EditHost, initial: Draft) {
         // Keep the checkpoint and commit in a single queue slot. A file opened immediately
         // after tapping Save must see the committed value, not the in-between draft.
         var saved: Draft? = null
+        var fault: Diagnostic? = null
         host.run({
             val staged = persist(value)
             saved = staged
-            host.editor.commit(host.editor.preflight(staged))
+            try {
+                host.editor.commit(host.editor.preflight(staged))
+            } catch (error: EditFailure) {
+                fault = error.diagnostic
+                throw error
+            }
         }, {
             saved?.let { checkpoint -> draft = checkpoint }
             busy = false
-            host.error = it
+            diagnostic = fault
+            if (fault == null) host.error = it
         }) { version ->
             val staged = version.draft
             val base = Head(version.number, staged.base.epoch + 1)

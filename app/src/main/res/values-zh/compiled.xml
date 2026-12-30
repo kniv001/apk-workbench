@@ -28,9 +28,17 @@
     <string name="method_edit">编辑方法</string>
     <string name="method_original">原始指令</string>
     <string name="method_saved">已保存 · V%1$d</string>
-    <string name="method_unsupported">此方法仅可查看。支持 2 MiB 以内标准 DEX 中的短直线方法，类型限 int、String 和 void，不能含调用、分支或异常处理。</string>
-    <string name="method_syntax">请核对 .locals、寄存器类型、常量范围及末尾的返回指令。仅支持列表中的直线指令。</string>
+    <string name="method_unsupported">此方法仅可查看。请核对 DEX 大小（最多 2 MiB）、指令、类型及调用目标。暂不支持异常处理。</string>
+    <string name="method_syntax">请核对 .locals、指令、寄存器编号、常量范围与返回类型。</string>
     <string name="method_help">v 局部寄存器 · p 参数 · 十进制常量</string>
     <string name="method_operations">支持的指令</string>
     <string name="method_hint">最多 16 个寄存器、32 条指令（64 个代码单元）。签名固定，每行一条指令，参数从 p0 开始。实例方法的 p0 保留给自身。保存会替换方法体并移除该方法原有的调试行号。</string>
+    <string name="method_branch_hint">标签单独占一行。合流后读取的寄存器须在每条路径上类型一致，每个代码块都要有到达返回指令的路径。以下示例适用于静态 (I)I 方法。</string>
+    <string name="method_call_hint">用完整签名调用同一 DEX 中已有的静态方法，或用 p0 调用本类虚方法、私有方法。读取返回值的指令须紧跟调用。</string>
+    <string name="method_line">第 %1$d 行 · %2$s</string>
+    <string name="method_target">请检查缺失、重复或无效的标签。不能跳到自身或 move-result。</string>
+    <string name="method_flow">存在不可达指令、缺失返回或没有出口的循环。</string>
+    <string name="method_type">寄存器未赋值、合流后类型不一致，或与所需类型不符。</string>
+    <string name="method_call">请核对目标声明、访问权限、调用类型与参数列表。</string>
+    <string name="method_result">请将匹配返回类型的 move-result 紧接在非 void 调用之后。</string>
 </resources>

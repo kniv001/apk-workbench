@@ -28,9 +28,17 @@
     <string name="method_edit">Edit method</string>
     <string name="method_original">Original code</string>
     <string name="method_saved">Saved · V%1$d</string>
-    <string name="method_unsupported">This method is read-only. Editing requires a standard DEX up to 2 MiB and a short, straight-line int, String or void method without calls or handlers.</string>
-    <string name="method_syntax">Check .locals, register types, literal ranges and the final return. Only the supported straight-line instructions can be saved.</string>
+    <string name="method_unsupported">This method is read-only. Check the DEX size (up to 2 MiB), instructions, types and call targets. Exception handlers are unsupported.</string>
+    <string name="method_syntax">Check .locals, operand count, register numbers, literal ranges and return type.</string>
     <string name="method_help">v = local · p = parameter · decimal literals</string>
     <string name="method_operations">Supported instructions</string>
     <string name="method_hint">Up to 16 registers and 32 instructions (64 code units). Keep the signature. Write one instruction per line. Reference parameters with p0, p1… For instance methods p0 is reserved. Saving replaces the body and clears its old line mapping.</string>
+    <string name="method_branch_hint">Use named labels on separate lines. Each reachable read must have a compatible type on every path. Every block needs a path to a return. Example for a static (I)I method</string>
+    <string name="method_call_hint">Use a full signature defined in this DEX. Call static methods or use p0 for virtual and private methods in this class. Read a result immediately after its call.</string>
+    <string name="method_line">Line %1$d · %2$s</string>
+    <string name="method_target">Check for missing or duplicate labels and invalid jump targets. Do not jump to move-result.</string>
+    <string name="method_flow">Unreachable code, missing return or a loop without an exit.</string>
+    <string name="method_type">Register unset, inconsistent across paths or used with the wrong type.</string>
+    <string name="method_call">Check the target declaration, visibility, invoke kind and argument list.</string>
+    <string name="method_result">Place the correct move-result directly after a non-void call.</string>
 </resources>

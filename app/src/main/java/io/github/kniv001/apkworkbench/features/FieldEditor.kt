@@ -87,10 +87,16 @@ private fun MethodDetails(draft: Draft) {
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(stringResource(R.string.method_hint))
-                Text(".locals 1\nconst/4 v0, 3\nreturn v0\n\n" +
+                Text(stringResource(R.string.method_branch_hint))
+                Text(".locals 0\nif-gez p0, :done\nneg-int p0, p0\n:done\nreturn p0\n\n" +
+                    "if-eq · if-ne · if-lt · if-ge · if-gt · if-le (+z)\ngoto · goto/16 · goto/32\n\n" +
                     "const/4 · const/16 · const · const-string\nmove · move-object · neg-int\n" +
                     "add-int · sub-int · mul-int   (/2addr)\nadd-int · mul-int   (/lit8 · /lit16)\n" +
                     "return · return-object · return-void", fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                Text(stringResource(R.string.method_call_hint))
+                Text("invoke-static {p0}, Ldemo/Calc;->twice(I)I\nmove-result p0\n\n" +
+                    "invoke-static · invoke-virtual · invoke-direct (/range)\nmove-result · move-result-object",
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
             }
         }, confirmButton = {
             TextButton(onClick = { help = false }) { Text(stringResource(R.string.close)) }

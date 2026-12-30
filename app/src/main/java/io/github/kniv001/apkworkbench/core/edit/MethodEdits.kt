@@ -62,7 +62,7 @@ private fun plans(data: ByteArray, fields: List<Draft>): Map<String, MethodPlan>
     val keys = fields.map { it.field }.toSet()
     requireMethod(fields.size == keys.size && fields.all { it.isMethod && it.path == fields.first().path })
     val baseline = readMethods(data, keys)
-    return fields.associate { it.field to baseline.getValue(it.field).shape.assemble(it.text) }
+    return fields.associate { it.field to baseline.getValue(it.field).assemble(it.text) }
 }
 
 private fun rewrite(data: ByteArray, fields: List<Draft>): ByteArray {
@@ -107,8 +107,8 @@ internal fun verifyMethods(source: ZipFile, output: ZipFile, path: String, field
 
 internal fun ZipFile.validateMethod(draft: Draft, next: List<Draft>) = methodCheck {
     val old = methodBytes(draft.path)
-    val shape = readMethods(old, setOf(draft.field)).getValue(draft.field).shape
-    checkEdit(shape.assemble(draft.text).text != shape.assemble(draft.before).text, EditIssue.UNCHANGED)
+    val selected = readMethods(old, setOf(draft.field)).getValue(draft.field)
+    checkEdit(selected.assemble(draft.text).text != selected.assemble(draft.before).text, EditIssue.UNCHANGED)
     val fields = next.filter { it.path == draft.path }
     compareMethods(old, rewrite(old, fields), fields)
 }

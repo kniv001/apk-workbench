@@ -19,7 +19,7 @@ internal data class DexClass(val index: Int, val descriptor: String) {
     val name get() = descriptor.substring(1, descriptor.length - 1).replace('/', '.')
 }
 internal data class DexMember(val method: Boolean, val index: Int, val signature: String, val access: Int,
-    val codeOffset: Int = 0) {
+    val codeOffset: Int = 0, val direct: Boolean = false) {
     val native get() = method && access and 0x100 != 0 && codeOffset == 0
 }
 internal data class DexDetail(val owner: DexClass, val parent: String?, val interfaces: List<String>,
@@ -259,7 +259,7 @@ internal class DexReader(
                     val signature = if (method) key + prototype(other) else key + ":" + type(other)
                     total += signature.length
                     dexCheck(total <= 524288, DexProblem.LIMIT)
-                    members += DexMember(method, id, signature, flags, code)
+                    members += DexMember(method, id, signature, flags, code, direct = group == 2)
                 }
             }
         }

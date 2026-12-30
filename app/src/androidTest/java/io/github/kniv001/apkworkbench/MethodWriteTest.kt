@@ -31,8 +31,16 @@ class MethodWriteTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
     private val app get() = compose.activity.application
     private val proof get() = InstrumentationRegistry.getArguments().getString("methodProof") == "owned"
-    private val changed = ".locals 1\nmul-int/lit8 v0, p0, 3\nadd-int/lit8 v0, v0, 1\nreturn v0"
-    private val key = methodKey("Ldev/kniv001/workbench/methodprobe/Calculator;", "score(I)I")
+    private val linear = ".locals 1\nmul-int/lit8 v0, p0, 3\nadd-int/lit8 v0, v0, 1\nreturn v0"
+    private val branching = """.locals 1
+if-lez p0, :low
+invoke-static {p0}, Ldev/kniv001/workbench/flowprobe/Calculator;->twice(I)I
+move-result v0
+goto :end
+:low
+neg-int v0, p0
+:end
+return v0"""
 
     private fun await(matcher: SemanticsMatcher) {
         compose.waitUntil(16000) { compose.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
@@ -43,24 +51,32 @@ class MethodWriteTest {
         compose.onNodeWithTag(tag).performClick()
     }
 
-    private fun capture(name: String) {
+    private fun capture(name: String, prefix: String) {
         if (!proof) return
         compose.waitForIdle()
         val image = compose.onNode(isDialog()).captureToImage()
-        File(app.cacheDir, "method-$name.png").outputStream().use {
+        File(app.cacheDir, "$prefix-$name.png").outputStream().use {
             assertTrue(image.asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it))
         }
     }
 
-    @Test fun editSecondDexRecoverDraftUndoRedoAndExport() {
-        val id = "method-" + UUID.randomUUID()
+    @Test fun editSecondDexRecoverDraftUndoRedoAndExport() = exercise(false)
+
+    @Test fun editFlowDiagnoseRepairAndExport() = exercise(true)
+
+    private fun exercise(flow: Boolean) {
+        val prefix = if (flow) "flow" else "method"
+        val signature = if (flow) "choose(I)I" else "score(I)I"
+        val changed = if (flow) branching else linear
+        val key = methodKey("Ldev/kniv001/workbench/${prefix}probe/Calculator;", signature)
+        val id = prefix + "-" + UUID.randomUUID()
         val project = Project(id, "apk:method-fixture")
         val db = EditDatabase(app, "$id.db")
         val original = File.createTempFile("source-", ".apk", app.cacheDir)
-        val signed = File(app.cacheDir, if (proof) "method-saved.apk" else "$id.apk")
+        val signed = File(app.cacheDir, if (proof) "$prefix-saved.apk" else "$id.apk")
         val signer = ProjectSigner(app, project.id)
         try {
-            InstrumentationRegistry.getInstrumentation().context.assets.open("method-probe.apk").use { src ->
+            InstrumentationRegistry.getInstrumentation().context.assets.open("$prefix-probe.apk").use { src ->
                 original.outputStream().use { src.copyTo(it) }
             }
             val sha = digest(original.readBytes())
@@ -88,13 +104,25 @@ class MethodWriteTest {
                         }
                     }
                 }
-                await(hasText("score(I)I"))
-                compose.onNodeWithText("score(I)I").performClick()
+                await(hasTestTag("dexMembers"))
+                compose.onNodeWithTag("dexMembers").performScrollToNode(hasText(signature))
+                compose.onNodeWithText(signature).performClick()
                 tap("editMethod")
-                await(hasTestTag("fileContent") and hasText("add-int/lit8", substring = true))
+                await(hasTestTag("fileContent") and hasText(if (flow) "invoke-static" else "add-int/lit8", substring = true))
+                if (flow) {
+                    val invalid = branching.replace("goto :end", "goto :absent")
+                    compose.onNodeWithTag("fileContent").performTextReplacement(invalid)
+                    tap("saveEdit")
+                    await(hasTestTag("methodDiagnostic") and hasText("5", substring = true))
+                    capture("invalid", prefix)
+                    val rejected = editor.load()
+                    assertEquals(0, rejected.head.version)
+                    assertEquals(invalid, rejected.drafts.single().text)
+                    assertTrue(rejected.compiled.isEmpty())
+                }
                 compose.onNodeWithTag("fileContent").performTextReplacement(changed)
                 await(hasTestTag("saveEdit") and isEnabled())
-                capture("edit")
+                capture("edit", prefix)
                 tap("editBack")
                 tap("methodInbox")
                 tap("draft:1")
@@ -110,7 +138,7 @@ class MethodWriteTest {
                 tap("candidate")
                 tap("verifyNow")
                 await(hasTestTag("verified"))
-                capture("verified")
+                capture("verified", prefix)
                 val book = editor.load()
                 assertEquals(changed, book.compiled.single().text)
                 assertTrue(book.drafts.isEmpty())
@@ -118,8 +146,8 @@ class MethodWriteTest {
                 assertEquals(listOf("classes2.dex"), reviewed.changed)
                 val exporter = ApkExport(editor, db.candidates, signer)
                 val review = exporter.review(book, reviewed)
-                assertEquals("dev.kniv001.workbench.methodprobe", review.packageName)
-                if (proof) signer.sign(original, File(app.cacheDir, "method-original.apk"), review.certificate)
+                assertEquals("dev.kniv001.workbench.${prefix}probe", review.packageName)
+                if (proof) signer.sign(original, File(app.cacheDir, "$prefix-original.apk"), review.certificate)
                 val receipt = exporter.export(review) { fileName ->
                     object : ExportDocument {
                         override val name = fileName
@@ -131,7 +159,8 @@ class MethodWriteTest {
                 assertEquals(receipt.signed, verifyCandidate(original, signed, book.compiled, signed = true))
                 verifySignature(signed, review.certificate)
                 ZipFile(signed).use {
-                    assertEquals(changed, readMethods(it.part("classes2.dex"), setOf(key)).getValue(key).text)
+                    val expected = if (flow) changed.replace(":low", ":L4").replace(":end", ":L5") else changed
+                    assertEquals(expected, readMethods(it.part("classes2.dex"), setOf(key), rewritten = true).getValue(key).text)
                 }
                 assertEquals(sha, digest(original.readBytes()))
             }
