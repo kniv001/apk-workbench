@@ -1,5 +1,6 @@
 package io.github.kniv001.apkworkbench.features
 
+import android.util.LruCache
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.semantics.selected
@@ -25,6 +26,8 @@ import io.github.kniv001.apkworkbench.core.session.*
 internal fun Timeline(book: Conversation, revision: String, index: ProjectIndex, onLocate: (IndexRef) -> Unit, older: () -> Unit) {
     val scroll = rememberLazyListState()
     val latest = book.turns.last()
+    // Reuse the most recent projections when lazy items are detached and scrolled back in.
+    val streams = remember(book.project, book.selected) { LruCache<String, ReplyStream>(16) }
     // Only a newly accepted prompt moves the reader. Never wrestle with scrolling during a stream.
     LaunchedEffect(latest.id) {
         if (latest.status == ReplyState.STREAMING) scroll.scrollToItem(0)
@@ -35,7 +38,10 @@ internal fun Timeline(book: Conversation, revision: String, index: ProjectIndex,
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
     ) {
         items(book.turns.asReversed(), key = { it.id }) { turn ->
-            TurnView(turn, turn.revision != revision, index, onLocate)
+            val stream = remember(streams, turn.id) {
+                streams.get(turn.id) ?: ReplyStream().also { streams.put(turn.id, it) }
+            }
+            TurnView(turn, turn.revision != revision, index, onLocate, stream)
         }
         if (book.hasOlder) item(key = "older") {
             TextButton(onClick = older) { Text(stringResource(R.string.chat_earlier)) }
@@ -44,7 +50,7 @@ internal fun Timeline(book: Conversation, revision: String, index: ProjectIndex,
 }
 
 @Composable
-private fun TurnView(turn: Turn, stale: Boolean, index: ProjectIndex, onLocate: (IndexRef) -> Unit) {
+private fun TurnView(turn: Turn, stale: Boolean, index: ProjectIndex, onLocate: (IndexRef) -> Unit, stream: ReplyStream) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().padding(bottom = 26.dp).testTag("turn")) {
         Surface(
@@ -69,7 +75,10 @@ private fun TurnView(turn: Turn, stale: Boolean, index: ProjectIndex, onLocate: 
         }
         if (turn.answer.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
-            SelectionContainer { Text(turn.answer, Modifier.testTag("answer"), style = MaterialTheme.typography.bodyLarge) }
+            val blocks = remember(stream, turn.answer, turn.status) {
+                stream.update(turn.answer, turn.status == ReplyState.STREAMING)
+            }
+            ReplyBlocksView(blocks)
         }
         ReferenceStrip(turn.evidence, index, "source", onLocate)
         val label = when (turn.status) {

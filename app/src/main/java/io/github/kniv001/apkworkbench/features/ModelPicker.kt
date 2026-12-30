@@ -68,18 +68,9 @@ internal fun ModelPicker(
         Icon(painterResource(R.drawable.ic_chevron), null, Modifier.size(16.dp), MaterialTheme.colorScheme.onSurfaceVariant)
     }
     if (menu) {
-        var models by remember { mutableStateOf<List<GoModel>?>(null) }
-        var failed by remember { mutableStateOf(false) }
-        LaunchedEffect(provider, options.configured, options.training) {
-            if (provider != null && options.configured) {
-                try {
-                    models = provider.available()
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    failed = true
-                }
-            }
+        val models = options.catalog?.models
+        LaunchedEffect(chat, options.configured, options.training) {
+            if (options.configured) chat.refreshModels()
         }
         var query by remember { mutableStateOf("") }
         val colors = MaterialTheme.colorScheme
@@ -119,14 +110,15 @@ internal fun ModelPicker(
                     if (matchesLocal) {
                         Choice(localName, "enableModel", book.enabled && remote == null, !busy) { select(null) }
                     }
-                    for (model in matches) {
+                    for (model in matches) key(model.name) {
                         Choice(model.name, "goModel:" + model.name, book.enabled && remote == model, !busy) {
                             select(model)
                         }
                     }
                     val message = when {
                         error || options.unavailable -> R.string.go_save_error
-                        options.configured && failed -> R.string.go_catalog_error
+                        options.refreshFailed && models == null -> R.string.go_catalog_error
+                        options.refreshFailed -> R.string.go_cached
                         options.configured && models == null -> R.string.go_check
                         !matchesLocal && matches.isEmpty() -> R.string.go_no_match
                         options.configured && models.isNullOrEmpty() -> R.string.go_none
@@ -174,6 +166,64 @@ private fun Choice(label: String, tag: String, checked: Boolean, enabled: Boolea
             style = MaterialTheme.typography.labelLarge)
         if (checked) {
             Icon(painterResource(R.drawable.ic_check), null, Modifier.size(18.dp))
+        }
+    }
+}
+
+@Composable
+internal fun AccessPicker(provider: GoProvider, project: String, remote: GoModel, access: WorkspaceAccess?) {
+    val scope = rememberCoroutineScope()
+    var expanded by remember(project, remote) { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    val choices = listOf(
+        Triple(null, R.string.access_message, R.string.go_note),
+        Triple(WorkspaceAccess.INDEX, R.string.access_index, R.string.access_index_hint),
+        Triple(WorkspaceAccess.FILES, R.string.access_files, R.string.access_files_hint),
+    )
+    Box {
+        TextButton(onClick = { expanded = true }, modifier = Modifier.testTag("accessMenu")) {
+            Text(stringResource(choices.first { it.first == access }.second),
+                color = if (access == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary)
+            Icon(painterResource(R.drawable.ic_chevron), null, Modifier.size(16.dp))
+        }
+        DropdownMenu(
+            expanded, onDismissRequest = { expanded = false }, modifier = Modifier.width(268.dp),
+            shape = RoundedCornerShape(14.dp), containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        ) {
+            for ((mode, title, hint) in choices) {
+                DropdownMenuItem(
+                    text = {
+                        Column(Modifier.padding(vertical = 6.dp)) {
+                            Text(stringResource(title), style = MaterialTheme.typography.labelLarge)
+                            Text(stringResource(hint), style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    },
+                    trailingIcon = {
+                        if (mode == access) Icon(painterResource(R.drawable.ic_check), null, Modifier.size(18.dp))
+                    },
+                    enabled = !busy,
+                    modifier = Modifier.testTag("access:" + (mode?.name ?: "NONE")).semantics { selected = mode == access },
+                    onClick = {
+                        busy = true
+                        failed = false
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) { provider.setAccess(project, remote, mode) }
+                                expanded = false
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                failed = true
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    },
+                )
+            }
+            if (failed) Text(stringResource(R.string.go_save_error), Modifier.padding(12.dp))
         }
     }
 }

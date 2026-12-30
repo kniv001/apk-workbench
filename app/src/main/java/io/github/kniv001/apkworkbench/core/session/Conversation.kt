@@ -17,6 +17,7 @@ internal data class Turn(
     val goModel: String? = null,
     val references: List<IndexRef> = emptyList(),
     val evidence: List<IndexRef> = emptyList(),
+    val contextId: String? = null,
 )
 
 internal data class SessionInfo(val id: Long, val title: String)

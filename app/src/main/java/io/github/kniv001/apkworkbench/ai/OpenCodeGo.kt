@@ -1,7 +1,10 @@
 package io.github.kniv001.apkworkbench.ai
 
+import android.util.Log
+import io.github.kniv001.apkworkbench.BuildConfig
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import org.json.JSONArray
@@ -37,7 +40,7 @@ internal object GoHttps : GoTransport {
             conn.instanceFollowRedirects = false
             conn.useCaches = false
             conn.connectTimeout = 8000
-            conn.readTimeout = 20000
+            conn.readTimeout = if (endpoint == GoEndpoint.CHAT) 60000 else 20000
             conn.setRequestProperty("User-Agent", "APK-Workbench/0.1.0")
             if (key != null) conn.setRequestProperty("Authorization", "Bearer $key")
             if (session != null) conn.setRequestProperty("x-opencode-session", session)
@@ -50,6 +53,7 @@ internal object GoHttps : GoTransport {
                 conn.setFixedLengthStreamingMode(bytes.size)
                 conn.outputStream.use { it.write(bytes) }
             }
+            if (BuildConfig.DEBUG) Log.i("AW.Go", "$endpoint status=${conn.responseCode}")
             when (conn.responseCode) {
                 200 -> Unit
                 429 -> throw GoRateLimited()
@@ -132,7 +136,7 @@ internal object GoCatalog {
     }
 }
 
-/** One explicit question only. Project metadata, file data, tools and history never enter the payload. */
+/** Message-only requests retain the original isolated wire contract. */
 internal class GoReply(
     private val selected: GoModel,
     private val key: String,
@@ -142,41 +146,79 @@ internal class GoReply(
 ) {
     val name get() = selected.name
 
-    fun stream(prompt: String, project: String, session: Long): Flow<String> = flow {
+    fun stream(
+        prompt: String,
+        project: String,
+        session: Long,
+        context: WorkspaceContext? = null,
+    ): Flow<String> = flow {
         require(GoAccount.validToken(key))
-        GoCatalog.check(transport, key, selected, allowTraining)
-        currentCoroutineContext().ensureActive()
-        val conversation = UUID.nameUUIDFromBytes("apk-workbench/$project/$session".toByteArray()).toString()
-        val payload = JSONObject().put("model", name).put("stream", true).put("max_tokens", 512)
-            .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", prompt)))
-        if (!stillSelected()) throw GoDenied()
-        transport.open(GoEndpoint.CHAT, key, conversation, payload.toString()).limited().use { input ->
+        val coroutine = currentCoroutineContext()
+        val cancelled = { !coroutine.isActive || !stillSelected() }
+        val scope = context?.let { "/" + it.sessionScope }.orEmpty()
+        val conversation = UUID.nameUUIDFromBytes("apk-workbench/$project/$session$scope".toByteArray()).toString()
+        val messages = context?.messages(prompt, name)
+            ?: JSONArray().put(JSONObject().put("role", "user").put("content", prompt))
+        var remainingCalls = 6
+        for (round in 0..3) {
+            coroutine.ensureActive()
+            if (!stillSelected()) throw GoDenied()
+            GoCatalog.check(transport, key, selected, allowTraining)
+            coroutine.ensureActive()
+            if (!stillSelected()) throw GoDenied()
+            context?.verify { !coroutine.isActive }
+            val tools = context != null && round < 3 && remainingCalls > 0
+            if (context != null && !tools) {
+                messages.put(JSONObject().put("role", "user").put("content",
+                    "Answer the original question now using only the results above. Mention any gaps. No further tools."))
+            }
+            val payload = JSONObject().put("model", name).put("stream", true)
+                .put("max_tokens", if (context == null) 512 else 1536)
+                .put("messages", messages)
+            if (tools) payload.put("tools", WorkspaceTools.schema(requireNotNull(context).allowRead))
+            val body = payload.toString()
+            if (body.toByteArray().size > 96 * 1024 || cancelled()) throw GoDenied()
+            val batch = WorkspaceTools()
+            var finish: String? = null
             var any = false
-            while (true) {
-                currentCoroutineContext().ensureActive()
-                val line = input.readLine() ?: throw GoUnavailable()
-                if (!line.startsWith("data:")) continue
-                val data = line.substring(5).trim()
-                if (data == "[DONE]") {
-                    if (!any) throw GoUnavailable()
-                    break
-                }
-                val event = JSONObject(data)
-                if (event.has("error")) throw GoUnavailable()
-                val choices = event.getJSONArray("choices")
-                if (choices.length() == 0) continue
-                val choice = choices.getJSONObject(0)
-                val delta = choice.optJSONObject("delta")
-                if (delta?.has("tool_calls") == true || delta?.has("function_call") == true) throw GoDenied()
-                val content = delta?.opt("content") as? String
-                if (!content.isNullOrEmpty()) {
-                    any = true
-                    emit(content)
-                }
-                if (choice.optString("finish_reason") in listOf("length", "content_filter", "error")) {
-                    throw GoUnavailable()
+            transport.open(GoEndpoint.CHAT, key, conversation, body).limited().use { input ->
+                while (true) {
+                    coroutine.ensureActive()
+                    if (!stillSelected()) throw GoDenied()
+                    val line = input.readLine() ?: throw GoUnavailable()
+                    if (!line.startsWith("data:")) continue
+                    val data = line.substring(5).trim()
+                    if (data == "[DONE]") break
+                    val event = JSONObject(data)
+                    if (event.has("error")) throw GoUnavailable()
+                    val choices = event.getJSONArray("choices")
+                    if (choices.length() == 0) continue
+                    val choice = choices.getJSONObject(0)
+                    val delta = choice.optJSONObject("delta")
+                    if (delta?.has("function_call") == true && !delta.isNull("function_call")) throw GoDenied()
+                    val calls = delta?.optJSONArray("tool_calls")
+                    if (calls != null && calls.length() != 0) {
+                        if (!tools) throw GoDenied()
+                        batch.append(calls)
+                    }
+                    val content = delta?.opt("content") as? String
+                    if (!content.isNullOrEmpty()) {
+                        any = true
+                        emit(content)
+                    }
+                    (choice.opt("finish_reason") as? String)?.let { finish = it }
+                    if (finish in listOf("length", "content_filter", "error")) throw GoUnavailable()
                 }
             }
+            if (BuildConfig.DEBUG) Log.i("AW.Go", "round=$round calls=${batch.count} text=$any")
+            if (batch.count == 0) {
+                if (!any || finish == "tool_calls") throw GoUnavailable()
+                return@flow
+            }
+            if (finish != "tool_calls" || batch.count > remainingCalls || context == null || cancelled()) throw GoDenied()
+            remainingCalls -= batch.count
+            if (any) emit("\n\n")
+            batch.results(messages, context, cancelled)
         }
     }
 }

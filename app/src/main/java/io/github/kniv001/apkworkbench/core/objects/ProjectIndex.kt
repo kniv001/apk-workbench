@@ -79,9 +79,19 @@ internal class ProjectIndex(private val snapshot: Snapshot, val scope: List<Inde
         require(scope.size <= MAX_LINKS && scope.all(::accepts))
     }
 
-    private val visible = if (scope.isEmpty()) snapshot.entries else {
+    internal val visible = if (scope.isEmpty()) snapshot.entries else {
         val wanted = scope.flatMap(::related).toSet()
         snapshot.entries.filter { it in wanted }
+    }
+    internal val directories: List<String> by lazy {
+        if (scope.isEmpty()) snapshot.directories else {
+            val parents = mutableSetOf<String>()
+            for (entry in visible) {
+                var path = entry.ref.path.substringBeforeLast('/', "")
+                while (path.isNotEmpty() && parents.add(path)) path = path.substringBeforeLast('/', "")
+            }
+            snapshot.directories.filter { it in parents }
+        }
     }
     private val cited = linkedSetOf<IndexRef>()
     val evidence get() = cited.take(MAX_LINKS)

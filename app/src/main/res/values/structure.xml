@@ -18,7 +18,7 @@
     <string name="cite_outdated">Remove outdated references to continue</string>
     <string name="cite_unverified">Source changed or unavailable. Reopen the project.</string>
     <string name="cite_sources">Sources</string>
-    <string name="cite_remote">Switch to the offline model or remove references</string>
+    <string name="cite_remote">Choose Index or Read files to use references</string>
     <string name="related_files">Related files</string>
     <string name="view_entry">Open file</string>
     <plurals name="object_summary">

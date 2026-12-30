@@ -4,6 +4,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.kniv001.apkworkbench.ai.*
 import io.github.kniv001.apkworkbench.core.project.Project
+import io.github.kniv001.apkworkbench.core.objects.ProjectIndex
+import io.github.kniv001.apkworkbench.core.objects.Area
 import io.github.kniv001.apkworkbench.core.session.*
 import io.github.kniv001.apkworkbench.core.workspace.MemorySource
 import io.github.kniv001.apkworkbench.core.workspace.ReadWorkspace
@@ -44,6 +46,7 @@ class GoContractTest {
         var models = catalog
         var usage = ok
         var response = events
+        val replies = ArrayDeque<String>()
         var rateLimited = false
         val sessions = mutableListOf<String>()
         val bodies = mutableListOf<String>()
@@ -58,7 +61,7 @@ class GoContractTest {
                     sessions += requireNotNull(session)
                     bodies += requireNotNull(body)
                     if (rateLimited) throw GoRateLimited()
-                    response
+                    replies.removeFirstOrNull() ?: response
                 }
             }
             return text.byteInputStream()
@@ -221,6 +224,162 @@ class GoContractTest {
         } finally {
             app.close()
             workspace.close()
+        }
+    }
+
+    private fun tool(name: String, args: String, id: String = "call_1"): String {
+        val a = JSONObject.quote(args.take(4))
+        val b = JSONObject.quote(args.drop(4))
+        return """
+            data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"$id","type":"function","function":{"name":"$name","arguments":$a}}]}}]}
+            data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":$b}}]}}]}
+            data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}
+            data: [DONE]
+        """.trimIndent()
+    }
+
+    private val sample = Project("Fixture", "content://private-binding")
+    private fun openFixture() = ReadWorkspace.open(sample, MemorySource(sample.sourceKey, mapOf(
+        "assets/one.txt" to "abc123XYZ".toByteArray(), "assets/key.pem" to "SECRET".toByteArray(),
+        "data/note.csv" to "EXCLUDED".toByteArray(), "binary.dat" to byteArrayOf(0, 1, -1),
+    )))
+
+    @Test fun scopeCannotBeWidenedByPathOrHistory() {
+        openFixture().use { ws ->
+            val all = ProjectIndex(ws.snapshot)
+            val refs = listOf(all.file("assets/one.txt"))
+            val grant = WorkspaceGrant(WorkspaceAccess.FILES)
+            val saved = Turn("previous", ws.snapshot.id.revision, answer = "related", status = ReplyState.COMPLETE,
+                goModel = regular.name, contextId = grant.id, references = refs)
+            val old = saved.copy(prompt = "excluded history")
+            val index = ProjectIndex(ws.snapshot, refs)
+            val context = WorkspaceContext(ws, index, "directory", grant, listOf(
+                saved, old.copy(contextId = "revoked"), old.copy(revision = "changed"),
+                old.copy(references = emptyList()), old.copy(goModel = "other"), old.copy(status = ReplyState.CANCELLED),
+            ))
+            val body = context.messages("ask", regular.name).toString()
+            assertTrue("previous" in body && "related" in body && "one.txt" in body)
+            for (secret in listOf("abc123", "private-binding", "excluded history", "key.pem", "note.csv", "binary.dat")) {
+                assertFalse(secret in body)
+            }
+            for (path in listOf("../data/note.csv", "data/note.csv", "/assets/one.txt", "assets/../assets/one.txt",
+                "content://private-binding", "assets/key.pem", "assets/ONE.txt")) {
+                assertTrue(context.call("read_file", JSONObject().put("path", path)) { false }.has("error"))
+            }
+            val find = context.call("search_files", JSONObject().put("query", "note")) { false }
+            assertEquals(0, find.getJSONArray("items").length())
+            val dir = context.call("list_directory", JSONObject().put("path", "./assets")) { false }
+            assertEquals(1, dir.getJSONArray("items").length())
+            val file = JSONObject().put("path", "./assets/one.txt").put("offset", 3).put("length", 3)
+            assertEquals("123", context.call("read_file", file) { false }.getString("content"))
+            assertTrue(context.call("read_file", file.put("length", 999999)) { false }.has("error"))
+            assertTrue(context.call("write_file", file) { false }.has("error"))
+        }
+    }
+
+    @Test fun fragmentedToolCallsReturnBoundedRangesAndSources() = runBlocking {
+        openFixture().use { ws ->
+            val fake = Fixture()
+            val index = ProjectIndex(ws.snapshot)
+            val context = WorkspaceContext(ws, index, "directory", WorkspaceGrant(WorkspaceAccess.FILES), emptyList())
+            fake.replies += tool("search_files", """{"query":"one.txt"}""")
+            fake.replies += tool("read_file", """{"path":"assets/one.txt","offset":3,"length":3}""", "r")
+            val reply = GoReply(regular, "test-only", fake)
+            val answer = reply.stream("ask", sample.id, 1, context).toList()
+            assertEquals(listOf("第一步", "，检查文件。"), answer)
+            assertEquals(3, fake.bodies.size)
+            assertEquals(1, fake.sessions.distinct().size)
+            assertTrue("read_file" in fake.bodies.first())
+            assertTrue(fake.bodies.none { "abc123" in it || "EXCLUDED" in it || "SECRET" in it || "private-binding" in it })
+            val messages = JSONObject(fake.bodies.last()).getJSONArray("messages")
+            val last = messages.getJSONObject(messages.length() - 1)
+            assertEquals("r", last.getString("tool_call_id"))
+            assertEquals("123", JSONObject(last.getString("content")).getString("content"))
+            assertEquals(index.file("assets/one.txt"), context.evidence.first())
+            val secret = context.call("read_file", JSONObject().put("path", "assets/key.pem")) { false }
+            assertTrue(secret.has("error"))
+            val bin = context.call("read_file", JSONObject().put("path", "binary.dat")) { false }
+            assertEquals("0001ff", bin.getString("content"))
+        }
+    }
+
+    @Test fun metadataOnlyDoesNotReadFilesAndToolLoopStops() = runBlocking {
+        openFixture().use { ws ->
+            val fake = Fixture()
+            val ctx = WorkspaceContext(ws, ProjectIndex(ws.snapshot), "directory", WorkspaceGrant(WorkspaceAccess.INDEX), emptyList())
+            val call = tool("read_file", """{"path":"assets/one.txt"}""")
+            repeat(3) { fake.replies += call }
+            GoReply(regular, "test-only", fake).stream("query", sample.id, 1, ctx).toList()
+            assertEquals(4, fake.bodies.size)
+            assertFalse("read_file" in fake.bodies.first())
+            assertTrue(fake.bodies.none { "abc123" in it })
+            assertFalse(JSONObject(fake.bodies.last()).has("tools"))
+            assertTrue("out-of-scope" in fake.bodies.last())
+            val hostile = Fixture().apply { response = call }
+            assertThrows(GoDenied::class.java) {
+                runBlocking { GoReply(regular, "test-only", hostile).stream("a", sample.id, 2, ctx).toList() }
+            }
+            assertEquals(4, hostile.bodies.size)
+        }
+    }
+
+    @Test fun revocationDuringSecondPreflightPreventsExcerptUpload() {
+        openFixture().use { ws ->
+            val fake = Fixture()
+            fake.replies += tool("read_file", """{"path":"assets/one.txt"}""")
+            val ctx = WorkspaceContext(ws, ProjectIndex(ws.snapshot), "directory", WorkspaceGrant(WorkspaceAccess.FILES), emptyList())
+            var live = true
+            val transport = GoTransport { endpoint, key, session, body ->
+                if (endpoint == GoEndpoint.USAGE && fake.bodies.isNotEmpty()) live = false
+                fake.open(endpoint, key, session, body)
+            }
+            assertThrows(GoDenied::class.java) {
+                runBlocking { GoReply(regular, "test-only", transport) { live }.stream("a", sample.id, 1, ctx).toList() }
+            }
+            assertEquals(1, fake.bodies.size)
+            assertFalse("abc123" in fake.bodies.first())
+        }
+    }
+
+    @Test fun scopedReferencesAndHistorySurviveReopenButNotANewSession() = runBlocking {
+        val db = SessionDatabase(InstrumentationRegistry.getInstrumentation().targetContext, null)
+        val ws = openFixture()
+        val fake = Fixture()
+        val grant = WorkspaceGrant(WorkspaceAccess.INDEX)
+        val prefs = object : GoAccountStore {
+            override fun read() = GoAccount("test-only", false, mapOf(sample.id to regular), mapOf(sample.id to grant))
+            override fun write(account: GoAccount) = error("Unexpected update")
+            override fun clear() = error("Unexpected reset")
+        }
+        val chat = ChatController(db, ReplyModel { _, _ -> error("No fallback") }, GoProvider(prefs, fake))
+        suspend fun waitFor(match: (Conversation) -> Boolean) = withTimeout(5000) {
+            chat.state.mapNotNull { it.conversation }.first(match)
+        }
+        try {
+            chat.attach(ws)
+            val id = waitFor { true }.selected
+            val ref = ProjectIndex(ws.snapshot).group(Area.DATA)
+            suspend fun ask(session: Long, prompt: String) {
+                chat.reference(session, ref)
+                waitFor { it.references == listOf(ref) }
+                chat.send(session, prompt, regular, grant)
+                waitFor { it.turns.lastOrNull()?.let { t -> t.status == ReplyState.COMPLETE && t.prompt == prompt } == true }
+            }
+            ask(id, "first scoped")
+            val past = db.load(sample.id).turns.single()
+            assertEquals(grant.id, past.contextId)
+            assertEquals(listOf(ref), past.references)
+            assertTrue("data" in fake.bodies.single() && "assets" !in fake.bodies.single())
+            ask(id, "next scoped")
+            assertTrue("first scoped" in fake.bodies.last())
+            chat.select(sample.id, null)
+            val next = waitFor { it.selected != id }.selected
+            ask(next, "fresh")
+            assertFalse("first scoped" in fake.bodies.last())
+            assertNotEquals(fake.sessions.first(), fake.sessions.last())
+        } finally {
+            chat.close()
+            ws.close()
         }
     }
 }

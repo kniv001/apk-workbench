@@ -19,6 +19,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.kniv001.apkworkbench.ai.GoModel
+import io.github.kniv001.apkworkbench.ai.WorkspaceGrant
 import io.github.kniv001.apkworkbench.R
 import io.github.kniv001.apkworkbench.core.objects.*
 import io.github.kniv001.apkworkbench.core.session.*
@@ -31,7 +32,9 @@ internal fun ChatScreen(
 ) {
     val state by chat.state.collectAsState()
     val project = workspace.project
-    val remote = chat.provider?.options?.collectAsState()?.value?.choices?.get(project.id)
+    val options = chat.provider?.options?.collectAsState()?.value
+    val remote = options?.choices?.get(project.id)
+    val grant = options?.grants?.get(project.id)
     val book = state.conversation?.takeIf { it.project == project.id }
     var history by rememberSaveable { mutableStateOf(false) }
     val positions = rememberSaveableStateHolder()
@@ -78,14 +81,16 @@ internal fun ChatScreen(
                 positions.SaveableStateProvider(book.selected) {
                     key(book.selected) {
                         if (book.turns.isEmpty()) {
-                            StartChat(book.enabled, book.draft.isBlank() && book.references.isEmpty(), remote) { chat.send(book.selected, it, remote) }
+                            StartChat(book.enabled, book.draft.isBlank() && book.references.isEmpty(), remote, grant) {
+                                chat.send(book.selected, it, remote, grant)
+                            }
                         } else {
                             Timeline(book, workspace.snapshot.id.revision, index, onLocate) { chat.older(book.selected) }
                         }
                     }
                 }
             }
-            Composer(book, chat, remote, index, onLocate) {
+            Composer(book, chat, remote, grant, index, onLocate) {
                 ModelPicker(book, chat, remote, modelMenu, { modelMenu = it }, { settings = true })
             }
         }
@@ -99,7 +104,7 @@ internal fun ChatScreen(
 }
 
 @Composable
-private fun StartChat(enabled: Boolean, suggest: Boolean, remote: GoModel?, send: (String) -> Unit) {
+private fun StartChat(enabled: Boolean, suggest: Boolean, remote: GoModel?, grant: WorkspaceGrant?, send: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     Column(
         Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 26.dp),
@@ -115,12 +120,13 @@ private fun StartChat(enabled: Boolean, suggest: Boolean, remote: GoModel?, send
         Text(
             when {
                 !enabled -> stringResource(R.string.chat_disabled_note)
+                grant != null -> stringResource(R.string.context_intro)
                 remote != null -> stringResource(R.string.go_note)
                 else -> stringResource(R.string.chat_note)
             },
             style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
         )
-        if (enabled && suggest && remote == null) {
+        if (enabled && suggest && (remote == null || grant != null)) {
             Spacer(Modifier.height(24.dp))
             for (id in listOf(R.string.structure_question, R.string.chat_list, R.string.chat_largest)) {
                 val prompt = stringResource(id)
@@ -140,7 +146,7 @@ private fun StartChat(enabled: Boolean, suggest: Boolean, remote: GoModel?, send
 
 @Composable
 private fun Composer(
-    book: Conversation, chat: ChatController, remote: GoModel?,
+    book: Conversation, chat: ChatController, remote: GoModel?, grant: WorkspaceGrant?,
     index: ProjectIndex, onLocate: (IndexRef) -> Unit, picker: @Composable () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -156,7 +162,7 @@ private fun Composer(
                 ReferenceStrip(book.references, index, "draft", onLocate) { chat.reference(session, it, remove = true) }
                 val warning = when {
                     !book.references.all(index::accepts) -> R.string.cite_outdated
-                    book.references.isNotEmpty() && remote != null -> R.string.cite_remote
+                    book.references.isNotEmpty() && remote != null && grant == null -> R.string.cite_remote
                     else -> null
                 }
                 if (warning != null) Text(stringResource(warning), Modifier.padding(horizontal = 10.dp),
@@ -187,11 +193,14 @@ private fun Composer(
                 )
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) { picker() }
+                    if (remote != null && chat.provider != null && book.enabled) {
+                        AccessPicker(chat.provider, book.project, remote, grant?.access)
+                    }
                     val running = last?.status == ReplyState.STREAMING
                     FilledIconButton(
                         onClick = {
                             if (running) chat.stop(session, last.id)
-                            else chat.send(session, input, remote)
+                            else chat.send(session, input, remote, grant)
                         },
                         enabled = running || (warning == null && input.isNotBlank() && book.enabled),
                         modifier = Modifier.testTag(if (running) "stop" else "send"),

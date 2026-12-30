@@ -10,7 +10,7 @@ import org.json.JSONArray
 
 /** The app owns this database. No source URIs, API keys or model-specific message formats. */
 internal class SessionDatabase(context: Context, name: String? = "sessions.db") :
-    SQLiteOpenHelper(context, name, null, 3), SessionStore {
+    SQLiteOpenHelper(context, name, null, 4), SessionStore {
 
     override fun onConfigure(db: SQLiteDatabase) {
         db.setForeignKeyConstraintsEnabled(true)
@@ -27,12 +27,13 @@ internal class SessionDatabase(context: Context, name: String? = "sessions.db") 
         db.execSQL("""CREATE TABLE turns(
             seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL,
             session INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-            prompt TEXT NOT NULL, revision TEXT NOT NULL, answer TEXT NOT NULL, status TEXT NOT NULL, go_model TEXT,
+            prompt TEXT NOT NULL, revision TEXT NOT NULL, answer TEXT NOT NULL, status TEXT NOT NULL, go_model TEXT, context_id TEXT,
             refs TEXT NOT NULL DEFAULT '[]', evidence TEXT NOT NULL DEFAULT '[]')""")
         db.execSQL("CREATE INDEX session_turns ON turns(session, seq)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 4) db.execSQL("ALTER TABLE turns ADD COLUMN context_id TEXT")
         if (oldVersion < 2) db.execSQL("ALTER TABLE turns ADD COLUMN go_model TEXT")
         if (oldVersion < 3) {
             db.execSQL("ALTER TABLE sessions ADD COLUMN refs TEXT NOT NULL DEFAULT '[]'")
@@ -108,12 +109,13 @@ internal class SessionDatabase(context: Context, name: String? = "sessions.db") 
             buildList { while (c.moveToNext()) add(SessionInfo(c.getLong(0), c.getString(1))) }
         }
         val turns = db.rawQuery(
-            "SELECT prompt,revision,id,answer,status,go_model,refs,evidence FROM turns WHERE session=? ORDER BY seq DESC LIMIT ?",
+            "SELECT prompt,revision,id,answer,status,go_model,refs,evidence,context_id FROM turns WHERE session=? ORDER BY seq DESC LIMIT ?",
             arrayOf(selected.toString(), (limit + 1).toString()),
         ).use { c ->
             buildList {
                 while (c.moveToNext()) add(Turn(c.getString(0), c.getString(1), c.getString(2),
-                    c.getString(3), ReplyState.valueOf(c.getString(4)), c.getString(5), decode(c.getString(6)), decode(c.getString(7))))
+                    c.getString(3), ReplyState.valueOf(c.getString(4)), c.getString(5), decode(c.getString(6)), decode(c.getString(7)),
+                    c.getString(8)))
             }
         }
         return Conversation(project, sessions, selected, enabled, draft.first, turns.take(limit).reversed(), turns.size > limit, draft.second)
@@ -141,6 +143,7 @@ internal class SessionDatabase(context: Context, name: String? = "sessions.db") 
             put("answer", "")
             put("status", ReplyState.STREAMING.name)
             put("go_model", turn.goModel)
+            put("context_id", turn.contextId)
             put("refs", encode(turn.references))
         })
     }

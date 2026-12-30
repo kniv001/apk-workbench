@@ -27,20 +27,31 @@ class GoStorageTest {
             first.save(token, true)
             first.select("p", plain)
             first.select("q", training)
+            first.setAccess("q", training, WorkspaceAccess.FILES)
+            first.setAccess("p", plain, WorkspaceAccess.INDEX)
+            val grant = first.options.value.grants.getValue("q")
             assertFalse(file.readBytes().toString(Charsets.ISO_8859_1).contains(token))
             val second = GoProvider(GoKeyStore(app, alias))
             second.restore()
             assertTrue(second.options.value.configured)
             assertEquals(mapOf("p" to plain, "q" to training), second.options.value.choices)
-            assertEquals("training", second.reply("q", training).name)
+            assertEquals(grant, second.options.value.grants["q"])
+            assertEquals(WorkspaceAccess.INDEX, second.options.value.grants.getValue("p").access)
+            assertThrows(GoDenied::class.java) { second.reply("q", training) }
+            assertEquals("training", second.reply("q", training, grant).name)
+            second.setAccess("q", training, null)
+            second.setAccess("q", training, WorkspaceAccess.FILES)
+            assertThrows(GoDenied::class.java) { second.reply("q", training, grant) }
             assertThrows(GoDenied::class.java) { second.reply("p", training) }
             second.save("", false)
             assertEquals(mapOf("p" to plain), vault.read()!!.choices)
+            assertEquals(setOf("p"), vault.read()!!.grants.keys)
             assertEquals(token, vault.read()!!.token)
             assertThrows(IllegalArgumentException::class.java) { second.select("q", training) }
             assertThrows(GoDenied::class.java) { second.reply("q", training) }
             second.save("replacement", false)
             assertTrue(second.options.value.choices.isEmpty())
+            assertTrue(second.options.value.grants.isEmpty())
             assertEquals("replacement", vault.read()!!.token)
             second.clear()
             assertFalse(second.options.value.configured)

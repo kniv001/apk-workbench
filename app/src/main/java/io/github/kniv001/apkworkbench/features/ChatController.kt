@@ -7,6 +7,10 @@ import io.github.kniv001.apkworkbench.ai.GoProvider
 import io.github.kniv001.apkworkbench.core.objects.*
 import io.github.kniv001.apkworkbench.core.workspace.WorkspaceException
 import io.github.kniv001.apkworkbench.ai.ReplyModel
+import io.github.kniv001.apkworkbench.ai.WorkspaceContext
+import io.github.kniv001.apkworkbench.ai.WorkspaceGrant
+import io.github.kniv001.apkworkbench.data.APK_KEY
+import io.github.kniv001.apkworkbench.data.SAMPLE
 import io.github.kniv001.apkworkbench.core.session.*
 import io.github.kniv001.apkworkbench.core.workspace.ReadWorkspace
 import kotlinx.coroutines.*
@@ -82,6 +86,10 @@ internal class ChatController(
         store.forget(project)
     }
 
+    fun refreshModels() {
+        scope.launch { provider?.refreshCatalog() }
+    }
+
     fun select(project: String, session: Long?) = post {
         if (book?.project != project) return@post
         store.select(project, session)
@@ -122,29 +130,40 @@ internal class ChatController(
         current.value = current.value.copy(conversation = view.copy(references = refs))
     }
 
-    fun send(session: Long, prompt: String, go: GoModel? = null) = post {
+    fun send(session: Long, prompt: String, go: GoModel? = null, grant: WorkspaceGrant? = null) = post {
         val source = workspace ?: return@post
         val view = book ?: return@post
         if (view.selected != session || !view.enabled || session in streams ||
             prompt.isBlank() || prompt.length > MAX_INPUT
         ) return@post
-        if (go != provider?.options?.value?.choices?.get(view.project)) return@post
+        val options = provider?.options?.value
+        if (go != options?.choices?.get(view.project) || grant != options?.grants?.get(view.project)) return@post
         if (view.references.isNotEmpty()) {
-            if (go != null || !view.references.all(ProjectIndex(source.snapshot)::accepts)) return@post
+            if (go != null && grant == null) return@post
+            if (!view.references.all(ProjectIndex(source.snapshot)::accepts)) return@post
         }
-        val turn = Turn(prompt, source.snapshot.id.revision, goModel = go?.name, references = view.references)
+        val turn = Turn(prompt, source.snapshot.id.revision, goModel = go?.name, references = view.references,
+            contextId = grant?.id)
         store.begin(session, turn)
         // Read and collect on one IO coroutine. A truncated stream must not drop
         // already parsed text from an asynchronous producer buffer.
         val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             try {
                 val index = ProjectIndex(source.snapshot, turn.references)
-                val needsSnapshot = go == null
-                if (needsSnapshot) source.verifySnapshot { !isActive }
+                val context = grant?.let {
+                    val key = source.project.sourceKey
+                    val kind = when {
+                        key.startsWith(APK_KEY) -> "apk"
+                        key == SAMPLE -> "sample"
+                        else -> "directory"
+                    }
+                    WorkspaceContext(source, index, kind, it, view.turns)
+                }
                 val response = if (go != null) {
-                    val reply = provider?.reply(view.project, go) ?: throw GoDenied()
-                    reply.stream(prompt, view.project, session)
+                    val reply = provider?.reply(view.project, go, grant) ?: throw GoDenied()
+                    reply.stream(prompt, view.project, session, context)
                 } else {
+                    source.verifySnapshot { !isActive }
                     model.stream(prompt, index)
                 }
                 ensureActive()
@@ -154,12 +173,13 @@ internal class ChatController(
                         if (streams[session]?.turn?.id == turn.id) receive(session, delta)
                     }
                 }
-                if (needsSnapshot) source.verifySnapshot { !isActive }
+                if (go == null || context != null) source.verifySnapshot { !isActive }
                 ensureActive()
                 post {
                     val live = streams[session]
-                    if (live?.turn?.id == turn.id && go == null) {
-                        live.turn = live.turn.copy(evidence = index.evidence.filterNot { it in turn.references })
+                    if (live?.turn?.id == turn.id) {
+                        val evidence = context?.evidence ?: index.evidence.filterNot { it in turn.references }
+                        live.turn = live.turn.copy(evidence = evidence)
                     }
                     finish(session, turn.id, ReplyState.COMPLETE)
                 }
@@ -172,7 +192,11 @@ internal class ChatController(
                 post { finish(session, turn.id, ReplyState.RATE_LIMITED) }
             } catch (_: GoDenied) {
                 post { finish(session, turn.id, ReplyState.BLOCKED) }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                if (go != null && io.github.kniv001.apkworkbench.BuildConfig.DEBUG) {
+                    val line = e.stackTrace.firstOrNull { it.className.startsWith("io.github.kniv001.apkworkbench") }?.lineNumber
+                    android.util.Log.i("AW.Go", "failure=${e.javaClass.simpleName} line=$line")
+                }
                 post { finish(session, turn.id, if (go == null) ReplyState.FAILED else ReplyState.PROVIDER_FAILED) }
             }
         }

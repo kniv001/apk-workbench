@@ -18,7 +18,7 @@
     <string name="cite_outdated">引用已失效，请移除后重新选择</string>
     <string name="cite_unverified">来源发生变化或无法访问，请重新打开工程</string>
     <string name="cite_sources">来源</string>
-    <string name="cite_remote">请切换到离线模型，或移除引用</string>
+    <string name="cite_remote">选择「工程索引」或「只读文件」以使用引用</string>
     <string name="related_files">相关文件</string>
     <string name="view_entry">查看文件</string>
     <plurals name="object_summary">

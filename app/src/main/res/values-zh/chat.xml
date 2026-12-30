@@ -37,6 +37,7 @@
     <string name="go_training">显示训练模型</string>
     <string name="go_check">加载模型…</string>
     <string name="go_none">没有符合设置的免费模型</string>
+    <string name="go_cached">刷新失败，显示已缓存的模型</string>
     <string name="go_catalog_error">无法获取模型，请检查密钥或网络</string>
     <string name="go_save_error">无法读写模型设置</string>
     <string name="go_note">仅发送输入的消息</string>
@@ -45,4 +46,15 @@
     <string name="go_search">搜索模型</string>
     <string name="go_no_match">没有匹配的模型</string>
     <string name="go_rate_limited">请求受限（429），请稍后再试</string>
+    <string name="access_message">仅消息</string>
+    <string name="access_index">工程索引</string>
+    <string name="access_files">只读文件</string>
+    <string name="access_index_hint">发送工程名、目录、大小及相关对话</string>
+    <string name="access_files_hint">包含索引，并允许模型按需读取并接收文件片段。引用可限定范围。</string>
+    <string name="context_intro">可按工程索引提问，引用可限定范围</string>
+    <string name="reply_code">代码</string>
+    <string name="reply_table">表格</string>
+    <string name="reply_copy">复制完整内容</string>
+    <string name="reply_copied">已复制</string>
+    <string name="reply_expand">展开查看</string>
 </resources>

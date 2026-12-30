@@ -37,6 +37,7 @@
     <string name="go_training">Show models that train on requests</string>
     <string name="go_check">Loading models…</string>
     <string name="go_none">No matching free models</string>
+    <string name="go_cached">Refresh failed. Showing saved models.</string>
     <string name="go_catalog_error">Check your key or connection</string>
     <string name="go_save_error">Cannot access model settings</string>
     <string name="go_note">Only your message is sent</string>
@@ -45,4 +46,15 @@
     <string name="go_search">Search models</string>
     <string name="go_no_match">No matching models</string>
     <string name="go_rate_limited">Request limited (429). Try again later.</string>
+    <string name="access_message">Message</string>
+    <string name="access_index">Index</string>
+    <string name="access_files">Read files</string>
+    <string name="access_index_hint">Share project name, paths, sizes and relevant chat history</string>
+    <string name="access_files_hint">Include the index and let the model request file excerpts. References narrow the scope.</string>
+    <string name="context_intro">Ask about this project or add references to narrow the scope</string>
+    <string name="reply_code">Code</string>
+    <string name="reply_table">Table</string>
+    <string name="reply_copy">Copy full content</string>
+    <string name="reply_copied">Copied</string>
+    <string name="reply_expand">Expand</string>
 </resources>

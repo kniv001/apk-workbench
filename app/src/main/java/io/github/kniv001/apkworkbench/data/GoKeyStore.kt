@@ -7,6 +7,11 @@ import android.util.AtomicFile
 import io.github.kniv001.apkworkbench.ai.GoAccount
 import io.github.kniv001.apkworkbench.ai.GoAccountStore
 import io.github.kniv001.apkworkbench.ai.GoModel
+import io.github.kniv001.apkworkbench.ai.ModelCatalog
+import io.github.kniv001.apkworkbench.ai.WorkspaceGrant
+import io.github.kniv001.apkworkbench.ai.WorkspaceAccess
+import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.security.KeyStore
@@ -32,6 +37,22 @@ internal class GoKeyStore(context: Context, private val alias: String = "workben
         }
     }
 
+    private fun JSONObject.model() = GoModel(getString("id"), getBoolean("training"), getBoolean("regions"))
+
+    private fun GoModel.json() = JSONObject().put("id", name).put("training", training)
+        .put("regions", limitedRegions)
+
+    // Older accounts have no catalog. A malformed optional cache must not discard the account.
+    private fun JSONObject.catalog(): ModelCatalog? {
+        val saved = optJSONObject("catalog") ?: return null
+        return try {
+            val models = saved.getJSONArray("models")
+            ModelCatalog(List(models.length()) { models.getJSONObject(it).model() }, saved.getLong("at"))
+        } catch (_: JSONException) {
+            null
+        }
+    }
+
     override fun read(): GoAccount? {
         val bytes = try {
             file.openRead().use { it.readBytes() }
@@ -48,10 +69,17 @@ internal class GoKeyStore(context: Context, private val alias: String = "workben
             val json = JSONObject(plain.toString(Charsets.UTF_8))
             val models = json.getJSONObject("models")
             val choices = models.keys().asSequence().associateWith { project ->
-                val row = models.getJSONObject(project)
-                GoModel(row.getString("id"), row.getBoolean("training"), row.getBoolean("regions"))
+                models.getJSONObject(project).model()
             }
-            return GoAccount(json.getString("token"), json.getBoolean("training"), choices)
+            val grants = buildMap {
+                for (project in choices.keys) {
+                    val row = models.getJSONObject(project)
+                    if (!row.has("grant")) continue
+                    val access = WorkspaceAccess.valueOf(row.getString("access"))
+                    put(project, WorkspaceGrant(access, row.getString("grant")))
+                }
+            }
+            return GoAccount(json.getString("token"), json.getBoolean("training"), choices, grants, json.catalog())
         } finally {
             plain.fill(0)
         }
@@ -60,15 +88,21 @@ internal class GoKeyStore(context: Context, private val alias: String = "workben
     override fun write(account: GoAccount) {
         val rows = JSONObject()
         for ((project, model) in account.choices) {
-            rows.put(project, JSONObject().put("id", model.name).put("training", model.training)
-                .put("regions", model.limitedRegions))
+            rows.put(project, model.json().apply {
+                account.grants[project]?.let { put("access", it.access.name).put("grant", it.id) }
+            })
         }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key(true))
         check(cipher.iv.size == 12)
         cipher.updateAAD(alias.toByteArray())
-        val plain = JSONObject().put("token", account.token).put("training", account.training)
-            .put("models", rows).toString().toByteArray()
+        val json = JSONObject().put("token", account.token).put("training", account.training).put("models", rows)
+        account.catalog?.let { catalog ->
+            val models = JSONArray()
+            catalog.models.forEach { models.put(it.json()) }
+            json.put("catalog", JSONObject().put("at", catalog.fetchedAt).put("models", models))
+        }
+        val plain = json.toString().toByteArray()
         val sealed = try { cipher.doFinal(plain) } finally { plain.fill(0) }
         val output = file.startWrite()
         try {
