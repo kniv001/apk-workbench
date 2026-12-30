@@ -3,6 +3,7 @@ package io.github.kniv001.apkworkbench.core.objects
 import io.github.kniv001.apkworkbench.core.workspace.*
 import java.security.MessageDigest
 import io.github.kniv001.apkworkbench.core.dex.dexPath
+import io.github.kniv001.apkworkbench.core.elf.soPath
 
 /** The project tree classifies paths independently of optional resource decoding. */
 internal enum class Area {
@@ -34,9 +35,16 @@ internal enum class Area {
 /** A null path addresses an entire area. The source fingerprint never grants file access. */
 internal data class IndexRef(
     val project: String, val source: String, val revision: String, val area: Area, val path: String? = null,
-    val dexClass: Int? = null, // Position within the cited file, never a new grant.
+    val dexClass: Int? = null, // Positions within the cited file, never a new grant.
+    val dexMethod: Int? = null, val soSymbol: String? = null,
 ) {
-    val key get() = dexClass?.let { "dex:$it:$path" } ?: path?.let { "file:$it" } ?: "area:" + area.name
+    val key get() = when {
+        dexMethod != null -> "jni:$dexClass:$dexMethod:$path"
+        soSymbol != null -> "export:$soSymbol:$path"
+        dexClass != null -> "dex:$dexClass:$path"
+        path != null -> "file:$path"
+        else -> "area:" + area.name
+    }
 }
 
 internal const val MAX_LINKS = 8
@@ -53,6 +61,17 @@ internal class ProjectIndex(private val snapshot: Snapshot, val scope: List<Inde
     fun group(area: Area) = IndexRef(id.projectId, binding, id.revision, area)
     fun file(path: String) = group(Area.of(path)).copy(path = path)
     fun members(area: Area) = grouped[area].orEmpty()
+    val jniAvailable get() = io.github.kniv001.apkworkbench.BuildConfig.JNI_BROWSER &&
+        dexFiles.isNotEmpty() && soFiles.isNotEmpty()
+    fun citeJni(ref: IndexRef) {
+        require(accepts(ref) && visible.any { it.ref.path == ref.path })
+        cited += ref
+    }
+    val soFiles by lazy { visible.filter { soPath(it.ref.path) } }
+    fun citeSo(entry: Entry) {
+        require(entry in soFiles)
+        cited += file(entry.ref.path)
+    }
     val dexFiles by lazy { visible.filter { dexPath(it.ref.path) } }
     fun citeDex(entry: Entry, owner: Int?) {
         require(entry in dexFiles)
@@ -61,7 +80,10 @@ internal class ProjectIndex(private val snapshot: Snapshot, val scope: List<Inde
     fun accepts(ref: IndexRef): Boolean = ref.project == id.projectId && ref.source == binding &&
         ref.revision == id.revision && ref.area in grouped &&
         (ref.path == null || (ref.path in byPath && Area.of(ref.path) == ref.area)) &&
-        (ref.dexClass == null || (ref.dexClass in 0..65535 && ref.path != null && dexPath(ref.path)))
+        (ref.dexClass == null || (ref.dexClass in 0..65535 && ref.path != null && dexPath(ref.path))) &&
+        (ref.dexMethod == null || (ref.dexClass != null && ref.dexMethod in 0..65535)) &&
+        (ref.soSymbol == null || (ref.path != null && soPath(ref.path) && ref.soSymbol.length <= 512 &&
+            ref.soSymbol.startsWith("Java_") && ref.soSymbol.none { it.isISOControl() }))
 
     fun related(ref: IndexRef): List<Entry> {
         require(accepts(ref))

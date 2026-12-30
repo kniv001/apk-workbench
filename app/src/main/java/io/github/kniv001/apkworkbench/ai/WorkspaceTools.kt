@@ -53,7 +53,7 @@ internal class WorkspaceTools {
     }
 
     companion object {
-        fun schema(files: Boolean, dex: Boolean = false): JSONArray {
+        fun schema(files: Boolean, dex: Boolean = false, so: Boolean = false, jni: Boolean = false): JSONArray {
             val tools = JSONArray()
             fun add(name: String, description: String, required: String? = null, vararg params: String) {
                 val properties = JSONObject()
@@ -74,6 +74,12 @@ internal class WorkspaceTools {
                 "query", "query", "offset")
             if (files) add("read_file", "Read a relative file path. Byte offset from 0 and length 1..1536. UTF-8 or hex.",
                 "path", "path", "offset", "length")
+            if (files && jni && dex && so) add("inspect_jni",
+                "Compare DEX native declarations with ELF function exports. Optional path focuses one DEX or SO. Optional query filters names. Use next_offset. Static names cannot prove runtime binding.",
+                null, "path", "query", "offset")
+            if (files && so) add("inspect_so",
+                "Read ELF architecture and declared dependencies (section needed) or dynamic export names (section exports). Optional query filters names. Continue with next_offset. An issue means the result is incomplete.",
+                "path", "path", "section", "query", "offset")
             if (files && dex) add("inspect_dex",
                 "Read static class definitions by path, or declared members with class_index. Optional query filters names. Continue with next_offset. IDs may include external references.",
                 "path", "path", "class_index", "query", "offset")

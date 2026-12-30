@@ -46,7 +46,8 @@ internal class SessionDatabase(context: Context, name: String? = "sessions.db") 
         require(refs.size <= MAX_LINKS)
         val rows = JSONArray()
         for (ref in refs) rows.put(JSONArray().put(ref.project).put(ref.source).put(ref.revision)
-            .put(ref.area.name).put(ref.path.orEmpty()).put(ref.dexClass ?: -1))
+            .put(ref.area.name).put(ref.path.orEmpty()).put(ref.dexClass ?: -1)
+            .put(ref.dexMethod ?: -1).put(ref.soSymbol.orEmpty()))
         return rows.toString()
     }
 
@@ -57,7 +58,8 @@ internal class SessionDatabase(context: Context, name: String? = "sessions.db") 
             val row = rows.getJSONArray(i)
             IndexRef(row.getString(0), row.getString(1), row.getString(2),
                 Area.valueOf(row.getString(3)), row.getString(4).ifEmpty { null },
-                row.optInt(5, -1).takeUnless { it == -1 })
+                row.optInt(5, -1).takeUnless { it == -1 }, row.optInt(6, -1).takeUnless { it == -1 },
+                row.optString(7, "").ifEmpty { null })
         }
     }
 

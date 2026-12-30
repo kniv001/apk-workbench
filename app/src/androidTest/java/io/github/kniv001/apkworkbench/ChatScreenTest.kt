@@ -117,6 +117,66 @@ class ChatScreenTest {
         }
     }
 
+    @Test fun readingPositionStaysFixedWhileTheSameReplyGrows() {
+        val app = compose.activity.application
+        val chunks = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+        val controller = ChatController(SessionDatabase(app, null), ReplyModel { _, _ ->
+            flow { for (chunk in chunks) emit(chunk) }
+        })
+        val source = ReadWorkspace.open(Project("Fixture", "demo"), MemorySource("demo", emptyMap()))
+        fun append(first: Int) {
+            val text = (first until first + 48).joinToString("") { "Line $it   ·   内容继续生成\n" }
+            check(chunks.trySend(text).isSuccess)
+            await(hasText("Line " + (first + 47), substring = true))
+            compose.waitForIdle()
+        }
+        fun top() = compose.onNodeWithTag("answer").getUnclippedBoundsInRoot().top
+        fun readEarlier() {
+            compose.onNodeWithTag("timeline").performTouchInput {
+                swipe(center.copy(y = height * .2f), center.copy(y = height * .8f), durationMillis = 520)
+            }
+            compose.waitForIdle()
+            compose.onNodeWithTag("state:STREAMING").assertIsNotDisplayed()
+        }
+        try {
+            controller.attach(source)
+            compose.runOnUiThread {
+                compose.activity.setContent { MaterialTheme { ChatScreen(source, controller, {}, {}) } }
+            }
+            await(hasTestTag("message"))
+            compose.onNodeWithTag("message").performTextInput("long response")
+            tap("send")
+            append(1)
+            compose.onNodeWithTag("state:STREAMING").assertIsDisplayed()
+            readEarlier()
+            val before = top()
+            append(49)
+            val after = top()
+            check(before == after) { "Text moved while reading: $before -> $after" }
+            tap("jumpToLatest")
+            append(97)
+            compose.onNodeWithTag("state:STREAMING").assertIsDisplayed()
+            compose.onNodeWithTag("jumpToLatest").assertDoesNotExist()
+            readEarlier()
+            compose.onNodeWithTag("timeline").performTouchInput { swipeUp() }
+            compose.waitForIdle()
+            compose.onNodeWithTag("jumpToLatest").assertDoesNotExist()
+            compose.onNodeWithTag("state:STREAMING").assertIsDisplayed()
+            readEarlier()
+            val paused = top()
+            append(145)
+            chunks.close()
+            await(hasTestTag("send"))
+            check(paused == top()) { "Reply completion moved the reader" }
+            tap("jumpToLatest")
+            compose.onNodeWithTag("jumpToLatest").assertDoesNotExist()
+        } finally {
+            chunks.close()
+            controller.close()
+            source.close()
+        }
+    }
+
     @Test fun composeSendStopSwitchAndRestoreDraft() {
         val app = compose.activity.application
         // This isolated database never touches the user's history, even when tests run repeatedly.

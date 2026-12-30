@@ -42,7 +42,15 @@
     <string name="go_save_error">Cannot access model settings</string>
     <string name="go_note">Only your message is sent</string>
     <string name="go_blocked">Check model access and limits</string>
-    <string name="go_failed">Reply failed or interrupted</string>
+    <string name="chat_latest">Jump to latest message</string>
+    <string name="chat_local_limit">Local reply size limit reached</string>
+    <string name="go_length">Model output limit reached</string>
+    <string name="go_filtered">Reply stopped by a content filter</string>
+    <string name="go_timeout">Timed out waiting for the model</string>
+    <string name="go_incomplete">Stream ended without a completion marker</string>
+    <string name="go_connection">Network connection failed or was lost</string>
+    <string name="go_service_error">Model service returned an error</string>
+    <string name="go_failed">Reply incomplete. Cause unknown.</string>
     <string name="go_search">Search models</string>
     <string name="go_no_match">No matching models</string>
     <string name="go_rate_limited">Request limited (429). Try again later.</string>

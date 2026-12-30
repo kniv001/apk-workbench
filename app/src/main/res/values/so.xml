@@ -1,0 +1,18 @@
+<resources>
+    <string name="so_files">Native libraries · %1$d</string>
+    <string name="so_summary">Overview</string>
+    <string name="so_exports">Exports</string>
+    <string name="so_need">Dependencies · %1$d</string>
+    <string name="so_loads">Load segments · %1$d</string>
+    <string name="so_size">File %1$d B · Memory %2$d B</string>
+    <string name="so_align">Alignment %1$d B</string>
+    <string name="so_abi">ELF architecture differs from the %1$s directory</string>
+    <string name="so_missing">Required table unavailable. This item cannot be verified.</string>
+    <string name="so_invalid">Incomplete or invalid ELF data.</string>
+    <string name="so_unsupported">Only little-endian ELF32 and ELF64 shared objects are supported.</string>
+    <string name="so_limit">Read limit reached. Results may be incomplete.</string>
+    <string name="so_filter">Filter exported names</string>
+    <string name="so_count">Dynamic symbols · %1$d</string>
+    <string name="so_chat">Inspect files, native architectures and dependencies</string>
+    <string name="so_both">Inspect files, DEX classes and native dependencies</string>
+</resources>

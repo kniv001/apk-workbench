@@ -10,7 +10,13 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -24,27 +30,52 @@ import io.github.kniv001.apkworkbench.core.session.*
 
 @Composable
 internal fun Timeline(book: Conversation, revision: String, index: ProjectIndex, onLocate: (IndexRef) -> Unit, older: () -> Unit) {
-    val scroll = rememberLazyListState()
-    val latest = book.turns.last()
-    // Reuse the most recent projections when lazy items are detached and scrolled back in.
+    val scroll = rememberLazyListState(initialFirstVisibleItemIndex = book.turns.size + if (book.hasOlder) 1 else 0)
+    val latest = book.turns.last().id
     val streams = remember(book.project, book.selected) { LruCache<String, ReplyStream>(16) }
-    // Only a newly accepted prompt moves the reader. Never wrestle with scrolling during a stream.
-    LaunchedEffect(latest.id) {
-        if (latest.status == ReplyState.STREAMING) scroll.scrollToItem(0)
-    }
-    LazyColumn(
-        Modifier.widthIn(max = 760.dp).fillMaxSize().testTag("timeline"), state = scroll,
-        reverseLayout = true, verticalArrangement = Arrangement.Top,
-        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
-    ) {
-        items(book.turns.asReversed(), key = { it.id }) { turn ->
-            val stream = remember(streams, turn.id) {
-                streams.get(turn.id) ?: ReplyStream().also { streams.put(turn.id, it) }
+    var following by rememberSaveable(latest) { mutableStateOf(true) }
+    // Anchor the top of the visible turn. In a reversed list a growing last item moves
+    // the text under the reader even if the list's scroll offset never changes.
+    val gestures = remember(latest) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && consumed.y > 0f) following = false
+                return Offset.Zero
             }
-            TurnView(turn, turn.revision != revision, index, onLocate, stream)
         }
-        if (book.hasOlder) item(key = "older") {
-            TextButton(onClick = older) { Text(stringResource(R.string.chat_earlier)) }
+    }
+    LaunchedEffect(latest, following) {
+        // Observe actual layout changes, including wrapping, the keyboard and final source chips.
+        snapshotFlow { if (scroll.isScrollInProgress) null else scroll.layoutInfo }.collect { layout ->
+            if (layout == null || layout.visibleItemsInfo.isEmpty()) return@collect
+            if (!scroll.canScrollForward) following = true
+            else if (following) scroll.scrollToItem(layout.totalItemsCount - 1)
+        }
+    }
+    Box(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
+        LazyColumn(
+            Modifier.fillMaxSize().nestedScroll(gestures).testTag("timeline"), state = scroll,
+            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+        ) {
+            if (book.hasOlder) item(key = "older") {
+                TextButton(onClick = older) { Text(stringResource(R.string.chat_earlier)) }
+            }
+            items(book.turns, key = { it.id }) { turn ->
+                val stream = remember(streams, turn.id) {
+                    streams.get(turn.id) ?: ReplyStream().also { streams.put(turn.id, it) }
+                }
+                TurnView(turn, turn.revision != revision, index, onLocate, stream)
+            }
+            // A stable target even when the last reply is taller than the viewport.
+            item(key = "end") { Spacer(Modifier.height(1.dp)) }
+        }
+        if (!following) {
+            FilledTonalIconButton(
+                onClick = { following = true },
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).testTag("jumpToLatest"),
+            ) {
+                Icon(painterResource(R.drawable.ic_up), stringResource(R.string.chat_latest), Modifier.rotate(180f))
+            }
         }
     }
 }
@@ -89,6 +120,13 @@ private fun TurnView(turn: Turn, stale: Boolean, index: ProjectIndex, onLocate: 
             ReplyState.INTERRUPTED -> R.string.chat_interrupted
             ReplyState.RATE_LIMITED -> R.string.go_rate_limited
             ReplyState.BLOCKED -> R.string.go_blocked
+            ReplyState.OUTPUT_LIMIT -> R.string.go_length
+            ReplyState.LOCAL_LIMIT -> R.string.chat_local_limit
+            ReplyState.FILTERED -> R.string.go_filtered
+            ReplyState.INCOMPLETE -> R.string.go_incomplete
+            ReplyState.TIMED_OUT -> R.string.go_timeout
+            ReplyState.CONNECTION_FAILED -> R.string.go_connection
+            ReplyState.SERVICE_ERROR -> R.string.go_service_error
             ReplyState.PROVIDER_FAILED -> R.string.go_failed
             ReplyState.COMPLETE -> null
         }

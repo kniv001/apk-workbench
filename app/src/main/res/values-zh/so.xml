@@ -1,0 +1,18 @@
+<resources>
+    <string name="so_files">原生库 · %1$d</string>
+    <string name="so_summary">概览</string>
+    <string name="so_exports">导出符号</string>
+    <string name="so_need">依赖库 · %1$d</string>
+    <string name="so_loads">加载段 · %1$d</string>
+    <string name="so_size">文件 %1$d B　内存 %2$d B</string>
+    <string name="so_align">对齐 %1$d B</string>
+    <string name="so_abi">目录标注为 %1$s，与 ELF 架构不符</string>
+    <string name="so_missing">缺少所需的表，无法确认此项。</string>
+    <string name="so_invalid">ELF 数据不完整或结构无效。</string>
+    <string name="so_unsupported">当前仅支持小端 ELF32 或 ELF64 共享对象。</string>
+    <string name="so_limit">已达到读取上限，结果可能不完整。</string>
+    <string name="so_filter">搜索导出名称</string>
+    <string name="so_count">动态符号表 · %1$d 项</string>
+    <string name="so_chat">可查询文件、SO 架构和依赖</string>
+    <string name="so_both">可查询文件、DEX 类和 SO 依赖</string>
+</resources>

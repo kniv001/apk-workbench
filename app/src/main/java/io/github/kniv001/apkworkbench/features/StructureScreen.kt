@@ -39,9 +39,35 @@ internal fun Area.label() = stringResource(when (this) {
 })
 
 @Composable
+private fun FileOrigins(files: List<Entry>, titleId: Int, tag: String, open: (Entry) -> Unit) {
+    var choose by remember(files) { mutableStateOf(false) }
+    val title = stringResource(titleId, files.size)
+    Row(Modifier.fillMaxWidth().testTag(tag).clickable {
+        if (files.size == 1) open(files.single()) else choose = true
+    }.padding(horizontal = 20.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(painterResource(R.drawable.ic_file), null, Modifier.size(20.dp), selectionColor())
+        Text(title, Modifier.weight(1f).padding(start = 12.dp), style = MaterialTheme.typography.titleSmall)
+        Icon(painterResource(R.drawable.ic_diagonal), null, Modifier.size(18.dp), MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    HorizontalDivider(Modifier.padding(horizontal = 20.dp))
+    if (choose) AlertDialog(onDismissRequest = { choose = false }, title = { Text(title) }, text = {
+        LazyColumn(Modifier.heightIn(max = 360.dp)) {
+            items(files, key = { it.ref.path }) { entry ->
+                Column(Modifier.fillMaxWidth().clickable { choose = false; open(entry) }.padding(vertical = 12.dp)) {
+                    Text("./" + entry.ref.path, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text("${entry.size} B", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }, confirmButton = { TextButton(onClick = { choose = false }) { Text(stringResource(R.string.cancel)) } })
+}
+
+@Composable
 internal fun StructureScreen(
     index: ProjectIndex, reveal: String?, onRevealed: () -> Unit, onBack: () -> Unit,
     onFiles: (Area?, Entry?) -> Unit, canCite: (IndexRef) -> Boolean, onReference: (IndexRef) -> Unit,
+    jni: JniNavigation? = null,
 ) {
     BackHandler(onBack = onBack)
     val colors = MaterialTheme.colorScheme
@@ -102,7 +128,18 @@ internal fun StructureScreen(
             }
             HorizontalDivider(Modifier.padding(horizontal = 20.dp))
         }
-        if (index.dexFiles.isNotEmpty()) DexOrigins(index.dexFiles) { onFiles(null, it) }
+        if (index.dexFiles.isNotEmpty()) FileOrigins(index.dexFiles, R.string.dex_files, "dexOrigins") { onFiles(null, it) }
+        if (index.soFiles.isNotEmpty()) FileOrigins(index.soFiles, R.string.so_files, "soOrigins") { onFiles(null, it) }
+        if (jni != null) {
+            Row(Modifier.fillMaxWidth().testTag("jniOrigins").clickable { jni.all() }
+                .padding(horizontal = 20.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(painterResource(R.drawable.ic_layers), null, Modifier.size(20.dp), selectionColor())
+                Text(stringResource(R.string.jni_title), Modifier.weight(1f).padding(start = 12.dp),
+                    style = MaterialTheme.typography.titleSmall)
+                Icon(painterResource(R.drawable.ic_diagonal), null, Modifier.size(18.dp), colors.onSurfaceVariant)
+            }
+            HorizontalDivider(Modifier.padding(horizontal = 20.dp))
+        }
         Text(stringResource(if (index.indexed) R.string.index_metadata else R.string.tree_hint),
             Modifier.padding(horizontal = 20.dp, vertical = 8.dp), color = colors.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall)
@@ -190,7 +227,9 @@ internal fun ReferenceStrip(
                         Icon(painterResource(if (ref.path == null) R.drawable.ic_layers else R.drawable.ic_file),
                             null, Modifier.size(15.dp), colors.onSurfaceVariant)
                         Spacer(Modifier.width(6.dp))
-                        Text(ref.dexClass?.let { "#" + it + " · " + ref.path?.substringAfterLast('/') }
+                        Text(ref.soSymbol?.let { "SO · " + it.removePrefix("Java_") }
+                            ?: ref.dexMethod?.let { "JNI #$it · " + ref.path?.substringAfterLast('/') }
+                            ?: ref.dexClass?.let { "#" + it + " · " + ref.path?.substringAfterLast('/') }
                             ?: ref.path?.let { "./$it" } ?: ref.area.label(), Modifier.widthIn(max = 170.dp),
                             style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (!valid) Text(" · " + stringResource(R.string.cite_stale) + " " + ref.revision.take(6),

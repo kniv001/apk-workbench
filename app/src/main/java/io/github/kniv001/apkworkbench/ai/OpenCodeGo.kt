@@ -19,6 +19,7 @@ import javax.net.ssl.HttpsURLConnection
 private const val GO = "https://opencode.ai/inference/go"
 private const val BASE = "$GO/openai/v1"
 private const val MAX_RESPONSE = 2 * 1024 * 1024
+private const val MAX_OUTPUT_TOKENS = 4096
 
 internal enum class GoEndpoint(val url: String) {
     MODELS("$GO/v1/models"), USAGE("$GO/v1/usage"), CHAT("$BASE/chat/completions")
@@ -27,6 +28,11 @@ internal enum class GoEndpoint(val url: String) {
 internal class GoDenied : IOException()
 internal class GoRateLimited : IOException()
 internal class GoUnavailable : IOException()
+internal class GoOutputLimit : IOException()
+internal class GoResponseTooLarge : IOException()
+internal class GoFiltered : IOException()
+internal class GoIncomplete : IOException()
+internal class GoServiceError : IOException()
 
 /** No configurable host, redirection, retry, balance endpoint or alternate provider. */
 internal fun interface GoTransport {
@@ -58,7 +64,7 @@ internal object GoHttps : GoTransport {
                 200 -> Unit
                 429 -> throw GoRateLimited()
                 400, 401, 402, 403 -> throw GoDenied()
-                else -> throw GoUnavailable()
+                else -> throw GoServiceError()
             }
             return object : java.io.FilterInputStream(conn.inputStream) {
                 override fun close() {
@@ -78,7 +84,7 @@ private fun InputStream.limited(): BufferedReader {
         var remaining = MAX_RESPONSE
         override fun read(bytes: ByteArray, off: Int, len: Int): Int {
             val read = super.read(bytes, off, minOf(len, remaining + 1))
-            if (read > remaining) throw GoUnavailable()
+            if (read > remaining) throw GoResponseTooLarge()
             if (read > 0) remaining -= read
             return read
         }
@@ -173,9 +179,9 @@ internal class GoReply(
                     "Answer the original question now using only the results above. Mention any gaps. No further tools."))
             }
             val payload = JSONObject().put("model", name).put("stream", true)
-                .put("max_tokens", if (context == null) 512 else 1536)
+                .put("max_tokens", MAX_OUTPUT_TOKENS)
                 .put("messages", messages)
-            if (tools) payload.put("tools", WorkspaceTools.schema(requireNotNull(context).allowRead, context.dexAvailable))
+            if (tools) payload.put("tools", WorkspaceTools.schema(requireNotNull(context).allowRead, context.dexAvailable, context.soAvailable, context.jniAvailable))
             val body = payload.toString()
             if (body.toByteArray().size > 96 * 1024 || cancelled()) throw GoDenied()
             val batch = WorkspaceTools()
@@ -185,12 +191,12 @@ internal class GoReply(
                 while (true) {
                     coroutine.ensureActive()
                     if (!stillSelected()) throw GoDenied()
-                    val line = input.readLine() ?: throw GoUnavailable()
+                    val line = input.readLine() ?: throw GoIncomplete()
                     if (!line.startsWith("data:")) continue
                     val data = line.substring(5).trim()
                     if (data == "[DONE]") break
                     val event = JSONObject(data)
-                    if (event.has("error")) throw GoUnavailable()
+                    if (event.has("error")) throw GoServiceError()
                     val choices = event.getJSONArray("choices")
                     if (choices.length() == 0) continue
                     val choice = choices.getJSONObject(0)
@@ -207,7 +213,11 @@ internal class GoReply(
                         emit(content)
                     }
                     (choice.opt("finish_reason") as? String)?.let { finish = it }
-                    if (finish in listOf("length", "content_filter", "error")) throw GoUnavailable()
+                    when (finish) {
+                        "length" -> throw GoOutputLimit()
+                        "content_filter" -> throw GoFiltered()
+                        "error" -> throw GoServiceError()
+                    }
                 }
             }
             if (BuildConfig.DEBUG) Log.i("AW.Go", "round=$round calls=${batch.count} text=$any")

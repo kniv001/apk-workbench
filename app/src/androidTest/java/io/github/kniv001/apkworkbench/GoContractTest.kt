@@ -5,6 +5,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import io.github.kniv001.apkworkbench.ai.*
 import io.github.kniv001.apkworkbench.core.project.Project
 import io.github.kniv001.apkworkbench.core.objects.ProjectIndex
+import io.github.kniv001.apkworkbench.core.objects.IndexRef
 import io.github.kniv001.apkworkbench.core.objects.Area
 import io.github.kniv001.apkworkbench.core.session.*
 import io.github.kniv001.apkworkbench.core.workspace.MemorySource
@@ -61,6 +62,8 @@ class GoContractTest {
                     sessions += requireNotNull(session)
                     bodies += requireNotNull(body)
                     if (rateLimited) throw GoRateLimited()
+                    if (response == "timeout") throw java.net.SocketTimeoutException()
+                    if (response == "connection") throw java.net.SocketException()
                     replies.removeFirstOrNull() ?: response
                 }
             }
@@ -153,6 +156,7 @@ class GoContractTest {
         assertEquals(transport.sessions[0], transport.sessions[1])
         assertEquals(4, transport.bodies.size)
         val first = JSONObject(transport.bodies.first())
+        assertEquals(4096, first.getInt("max_tokens"))
         assertEquals(1, first.getJSONArray("messages").length())
         assertEquals("Plan", first.getJSONArray("messages").getJSONObject(0).getString("content"))
         assertFalse(first.has("tools"))
@@ -211,7 +215,7 @@ class GoContractTest {
             fake.rateLimited = false
             fake.response = events.substringBefore("data: [DONE]")
             app.send(id, "partial", go)
-            waitFor { it.turns.lastOrNull()?.status == ReplyState.PROVIDER_FAILED }
+            waitFor { it.turns.lastOrNull()?.status == ReplyState.INCOMPLETE }
             app.select(project.id, null)
             waitFor { it.selected != id }
             app.select(project.id, id)
@@ -224,6 +228,61 @@ class GoContractTest {
         } finally {
             app.close()
             workspace.close()
+        }
+    }
+
+    @Test fun replyEndReasonsAndPartialTextSurviveReloadWithoutRetry() = runBlocking {
+        val db = SessionDatabase(InstrumentationRegistry.getInstrumentation().targetContext, null)
+        val ws = openFixture()
+        val fake = Fixture()
+        val grant = WorkspaceGrant(WorkspaceAccess.FILES)
+        val prefs = object : GoAccountStore {
+            override fun read() = GoAccount("test-only", false, mapOf(sample.id to regular), mapOf(sample.id to grant))
+            override fun write(account: GoAccount) = error("Unexpected update")
+            override fun clear() = error("Unexpected reset")
+        }
+        val app = ChatController(db, ReplyModel { _, _ -> error("No fallback") }, GoProvider(prefs, fake))
+        suspend fun waitFor(match: (Conversation) -> Boolean) = withTimeout(5000) {
+            app.state.mapNotNull { it.conversation }.first(match)
+        }
+        try {
+            app.attach(ws)
+            val id = waitFor { true }.selected
+            val partial = "第一步，检查文件。"
+            val ends = listOf(
+                ReplyState.OUTPUT_LIMIT to events.replace("\"stop\"", "\"length\""),
+                ReplyState.FILTERED to events.replace("\"stop\"", "\"content_filter\""),
+                ReplyState.SERVICE_ERROR to events.replace("\"stop\"", "\"error\""),
+                ReplyState.INCOMPLETE to events.substringBefore("data: [DONE]"),
+                ReplyState.TIMED_OUT to "timeout",
+                ReplyState.CONNECTION_FAILED to "connection",
+                ReplyState.LOCAL_LIMIT to events.replace("，检查文件。", "x".repeat(MAX_ANSWER - 4) + "🌊"),
+                ReplyState.COMPLETE to events.replace("，检查文件。", "长".repeat(2100)),
+            )
+            for ((status, data) in ends) {
+                fake.response = data
+                app.send(id, status.name, regular, grant)
+                val turn = waitFor {
+                    it.turns.lastOrNull()?.let { t -> t.prompt == status.name && t.status != ReplyState.STREAMING } == true
+                }.turns.last()
+                assertEquals(status, turn.status)
+                val expected = when (status) {
+                    ReplyState.TIMED_OUT, ReplyState.CONNECTION_FAILED -> ""
+                    ReplyState.LOCAL_LIMIT -> "第一步" + "x".repeat(MAX_ANSWER - 4)
+                    ReplyState.COMPLETE -> "第一步" + "长".repeat(2100)
+                    else -> partial
+                }
+                assertEquals(expected, turn.answer)
+            }
+            assertEquals(ends.size, fake.bodies.size)
+            assertTrue(fake.bodies.all { JSONObject(it).getInt("max_tokens") == 4096 })
+            assertTrue(fake.bodies.none { partial in it })
+            val history = db.load(sample.id).turns
+            assertEquals(ends.map { it.first }, history.map { it.status })
+            assertEquals(partial, history.first().answer)
+        } finally {
+            app.close()
+            ws.close()
         }
     }
 
@@ -275,6 +334,99 @@ class GoContractTest {
             assertTrue(context.call("read_file", file.put("length", 999999)) { false }.has("error"))
             assertTrue(context.call("write_file", file) { false }.has("error"))
         }
+    }
+
+    @Test fun jniToolHonorsBothSidesOfTheScopeAndPersistsExactNavigation() = runBlocking {
+        val assets = InstrumentationRegistry.getInstrumentation().context.assets
+        val apk = mapOf(
+            "classes.dex" to assets.open("jni-probe.dex").use { it.readBytes() },
+            "lib/arm64-v8a/libbridge.so" to assets.open("jni64.elf").use { it.readBytes() },
+            "other.so" to assets.open("jni32.elf").use { it.readBytes() },
+        )
+        val project = Project("links", "test")
+        ReadWorkspace.open(project, MemorySource("test", apk)).use { ws ->
+            val index = ProjectIndex(ws.snapshot)
+            val dex = index.file("classes.dex")
+            val so = index.file("lib/arm64-v8a/libbridge.so")
+            fun context(refs: List<IndexRef>, access: WorkspaceAccess = WorkspaceAccess.FILES) =
+                WorkspaceContext(ws, ProjectIndex(ws.snapshot, refs), "directory", WorkspaceGrant(access), emptyList())
+            val scope = listOf(dex, so)
+            val args = JSONObject().put("query", "tone__I")
+            for (denied in listOf(context(scope, WorkspaceAccess.INDEX), context(listOf(dex)), context(listOf(so)))) {
+                assertFalse(denied.jniAvailable)
+                assertTrue(denied.call("inspect_jni", args) { false }.has("error"))
+            }
+            val reader = context(scope)
+            if (!BuildConfig.JNI_BROWSER) {
+                assertFalse(reader.jniAvailable)
+                assertTrue(reader.call("inspect_jni", args) { false }.has("error"))
+                return@use
+            }
+            for (path in listOf("../other.so", "other.so", "/classes.dex", "content://classes.dex")) {
+                assertTrue(reader.call("inspect_jni", JSONObject().put("path", path)) { false }.has("error"))
+            }
+            val result = reader.call("inspect_jni", args) { false }
+            val item = result.getJSONArray("items").getJSONObject(0)
+            assertEquals(1, result.getJSONArray("items").length())
+            assertEquals("PARAMETERS", item.getString("match"))
+            val method = dex.copy(dexClass = item.getInt("class_index"), dexMethod = item.getInt("method_id"))
+            val export = so.copy(soSymbol = "Java_dev_probe_Bridge_tone__I")
+            val pair = listOf(method, export)
+            assertEquals(pair, reader.evidence)
+            assertEquals(export.soSymbol, item.getString("export"))
+            assertFalse("Java_dev_probe" in context(pair, WorkspaceAccess.INDEX).messages("ask", "m").toString())
+            val db = SessionDatabase(InstrumentationRegistry.getInstrumentation().targetContext, null)
+            db.use {
+                it.recover(project.id)
+                it.saveReferences(it.load(project.id).selected, pair)
+                assertEquals(pair, it.load(project.id).references)
+            }
+            val fake = Fixture()
+            fake.replies += tool("inspect_jni", """{"path":"classes.dex","query":"tone"}""")
+            GoReply(regular, "test-only", fake).stream("JNI", project.id, 1, context(pair)).toList()
+            assertTrue("inspect_jni" in fake.bodies.first())
+            assertTrue("PARAMETERS" in fake.bodies.last())
+            assertTrue(fake.bodies.none { "other.so" in it || "tone__Ljava" in it })
+            val offline = DemoModel(true).inWorkspace("JNI", ProjectIndex(ws.snapshot, pair), ws) { false }.toList().joinToString()
+            assertTrue("tone(I)I" in offline && "tone__I" in offline && "tone__Ljava" !in offline)
+        }
+        Unit
+    }
+
+    @Test fun soToolRequiresReadPermissionAndOnlyCitesScopedMetadata() = runBlocking {
+        val raw = InstrumentationRegistry.getInstrumentation().context.assets.open("palette64.elf").use { it.readBytes() }
+        val project = Project("own", "test")
+        ReadWorkspace.open(project, MemorySource("test", mapOf("lib.so" to raw, "hidden.so" to raw))).use { ws ->
+            val index = ProjectIndex(ws.snapshot)
+            val args = JSONObject().put("path", "lib.so")
+            fun context(access: WorkspaceAccess, scope: ProjectIndex = index) =
+                WorkspaceContext(ws, scope, "directory", WorkspaceGrant(access), emptyList())
+            val meta = context(WorkspaceAccess.INDEX)
+            assertFalse(meta.soAvailable)
+            assertTrue(meta.call("inspect_so", args) { false }.has("error"))
+            val files = context(WorkspaceAccess.FILES)
+            if (!BuildConfig.SO_BROWSER) {
+                assertFalse(files.soAvailable)
+                assertTrue(files.call("inspect_so", args) { false }.has("error"))
+                return@use
+            }
+            val ref = index.file("lib.so")
+            val scoped = context(WorkspaceAccess.FILES, ProjectIndex(ws.snapshot, listOf(ref)))
+            for (bad in listOf("hidden.so", "../lib.so", "content://lib.so", "/lib.so")) {
+                assertTrue(scoped.call("inspect_so", JSONObject().put("path", bad)) { false }.has("error"))
+            }
+            assertTrue(scoped.call("inspect_so", args.put("section", "unknown")) { false }.has("error"))
+            val rows = scoped.call("inspect_so", args.put("section", "exports").put("query", "java_")) { false }
+            assertEquals(1, rows.getJSONArray("items").length())
+            assertEquals("Java_dev_probe_Palette_tone", rows.getJSONArray("items").getString(0))
+            val fake = Fixture()
+            fake.replies += tool("inspect_so", """{"path":"lib.so"}""")
+            GoReply(regular, "test-only", fake).stream("dependencies", project.id, 1, files).toList()
+            assertTrue("inspect_so" in fake.bodies.first() && "libm.so" !in fake.bodies.first())
+            assertTrue("libm.so" in fake.bodies.last() && "Java_dev_probe" !in fake.bodies.last())
+            assertEquals(listOf(ref, index.group(Area.CODE)), files.evidence)
+        }
+        Unit
     }
 
     @Test fun dexToolUsesOnlyVisibleFilesAndReplaysNoRawCode() = runBlocking {

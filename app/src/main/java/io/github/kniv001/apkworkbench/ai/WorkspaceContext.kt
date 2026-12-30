@@ -7,6 +7,10 @@ import io.github.kniv001.apkworkbench.core.workspace.*
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal fun WorkspaceException.entryUnavailable() = problem in setOf(
+    Problem.APK_ENTRY, Problem.APK_METHOD, Problem.APK_PREFIX, Problem.LIMIT, Problem.RANGE,
+)
+
 /** Per-turn capability. All names resolve against the current, possibly filtered, index. */
 internal class WorkspaceContext(
     private val source: ReadWorkspace,
@@ -22,6 +26,10 @@ internal class WorkspaceContext(
     private val groups = linkedSetOf<IndexRef>()
     val evidence get() = ((reads + matches + groups) - index.scope.toSet()).take(MAX_LINKS)
     val allowRead = grant.access == WorkspaceAccess.FILES
+    private fun jniAllowed(path: String) = path.length <= 512 && !privateFile(path)
+    val jniAvailable get() = allowRead && index.jniAvailable &&
+        index.dexFiles.any { jniAllowed(it.ref.path) } && index.soFiles.any { jniAllowed(it.ref.path) }
+    val soAvailable get() = allowRead && index.soFiles.isNotEmpty()
     val dexAvailable get() = allowRead && index.dexFiles.isNotEmpty()
     val sessionScope = JSONArray().put(grant.id).put(source.snapshot.id.revision)
         .put(JSONArray(index.scope.map { it.key }.sorted())).toString()
@@ -73,6 +81,10 @@ internal class WorkspaceContext(
             val row = JSONObject().put("area", ref.area.name)
             ref.path?.let { row.put("path", it.shortened(512)).put("bytes", files.getValue(it).size) }
             if (dexAvailable && ref.dexClass != null) row.put("class_index", ref.dexClass)
+            if (jniAvailable && ref.path != null && jniAllowed(ref.path)) {
+                ref.dexMethod?.let { row.put("method_id", it) }
+                ref.soSymbol?.let { row.put("export", it) }
+            }
             refs.put(row)
         }
         val data = JSONObject().put("project", source.project.name.shortened(160)).put("kind", kind)
@@ -115,6 +127,31 @@ internal class WorkspaceContext(
                 val found = files.keys.asSequence().filter { it.contains(query, ignoreCase = true) }
                 page(found, offset.toInt(), 24, cite = true)
             }
+            "inspect_jni" -> {
+                if (!jniAvailable || !jniAllowed(path)) return invalid()
+                if (path.isNotEmpty() && files[path]?.let { it in index.dexFiles || it in index.soFiles } != true) return invalid()
+                val query = args.opt("query") ?: ""
+                if (query !is String || query.length > 128) return invalid()
+                inspectJni(source, index, path, query, offset.toInt(), cancelled, ::jniAllowed) { reads += it }
+            }
+            "inspect_so" -> {
+                if (!soAvailable || privateFile(path) || path.length > 512) return invalid()
+                val entry = files[path]?.takeIf { it in index.soFiles } ?: return invalid()
+                val section = args.opt("section") ?: "needed"
+                if (section != "needed" && section != "exports") return invalid()
+                val query = args.opt("query") ?: ""
+                if (query !is String || query.length > 128) return invalid()
+                try {
+                    val data = inspectSo(source, entry, section == "exports", query, offset.toInt(), cancelled)
+                    if (!data.has("error")) reads += index.file(path)
+                    data
+                } catch (e: io.github.kniv001.apkworkbench.core.elf.ElfFailure) {
+                    JSONObject().put("error", "ELF " + e.reason.name)
+                } catch (e: WorkspaceException) {
+                    if (!e.entryUnavailable()) throw e
+                    JSONObject().put("error", "ELF entry unavailable")
+                }
+            }
             "inspect_dex" -> {
                 if (!dexAvailable || privateFile(path) || path.length > 512) return invalid()
                 val entry = files[path]?.takeIf { it in index.dexFiles } ?: return invalid()
@@ -132,7 +169,7 @@ internal class WorkspaceContext(
                 } catch (e: io.github.kniv001.apkworkbench.core.dex.DexFailure) {
                     JSONObject().put("error", e.safeMessage())
                 } catch (e: WorkspaceException) {
-                    if (!e.dexUnavailable()) throw e
+                    if (!e.entryUnavailable()) throw e
                     JSONObject().put("error", "DEX entry unavailable")
                 }
             }

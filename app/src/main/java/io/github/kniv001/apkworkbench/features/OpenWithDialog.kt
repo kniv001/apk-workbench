@@ -39,6 +39,8 @@ internal fun OpenWithDialog(path: String, apk: Boolean, onDismiss: () -> Unit, o
                 Spacer(Modifier.height(22.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     for (viewer in Viewer.entries) {
+                        val native = viewer == Viewer.SO
+                        if (native && !io.github.kniv001.apkworkbench.core.elf.soPath(path)) continue
                         val dex = viewer == Viewer.DEX
                         if (dex && !io.github.kniv001.apkworkbench.core.dex.dexPath(path)) continue
                         val resources = viewer == Viewer.RESOURCES
@@ -66,13 +68,13 @@ internal fun OpenWithDialog(path: String, apk: Boolean, onDismiss: () -> Unit, o
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
-                                        if (dex) "D" else if (resources) "ID" else if (hex) "01" else "Aa", fontFamily = FontFamily.Monospace,
+                                        if (native) "SO" else if (dex) "D" else if (resources) "ID" else if (hex) "01" else "Aa", fontFamily = FontFamily.Monospace,
                                         fontWeight = FontWeight.SemiBold, color = tint,
                                         style = MaterialTheme.typography.titleLarge,
                                     )
                                 }
                                 Text(
-                                    if (dex) "DEX" else stringResource(if (resources) R.string.res_viewer else if (hex) R.string.viewer_hex else R.string.viewer_text),
+                                    if (native) "ELF" else if (dex) "DEX" else stringResource(if (resources) R.string.res_viewer else if (hex) R.string.viewer_hex else R.string.viewer_text),
                                     style = MaterialTheme.typography.titleSmall,
                                 )
                             }

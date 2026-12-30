@@ -1,0 +1,20 @@
+<resources>
+    <string name="jni_chat">可查询文件、DEX 类、SO 依赖和 JNI 关联</string>
+    <string name="jni_title">JNI 关联</string>
+    <string name="jni_find">搜索方法、库或导出名</string>
+    <string name="jni_notice">仅核对静态名称，加载与动态注册情况未知。</string>
+    <string name="jni_partial">扫描不完整，部分文件或记录未覆盖。</string>
+    <string name="jni_none">未找到可显示的关联，仍可能使用动态注册。</string>
+    <string name="jni_empty">没有匹配的结果</string>
+    <string name="jni_all">全部</string>
+    <string name="jni_pair">引用双方</string>
+    <string name="jni_short">短名匹配</string>
+    <string name="jni_params">长名与参数匹配</string>
+    <string name="jni_ambiguous">名称有歧义</string>
+    <string name="jni_unconfirmed">未确认导出</string>
+    <string name="jni_unpaired">未找到声明</string>
+    <string name="jni_mismatch">ABI 目录不符</string>
+    <string name="jni_reverse">反查 JNI 声明</string>
+    <string name="jni_link">查看 JNI 关联</string>
+    <string name="jni_missing">当前版本无法定位该方法</string>
+</resources>

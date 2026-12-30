@@ -19,7 +19,9 @@ internal data class DexClass(val index: Int, val descriptor: String) {
     val name get() = descriptor.substring(1, descriptor.length - 1).replace('/', '.')
 }
 internal data class DexMember(val method: Boolean, val index: Int, val signature: String, val access: Int,
-    val codeOffset: Int = 0)
+    val codeOffset: Int = 0) {
+    val native get() = method && access and 0x100 != 0 && codeOffset == 0
+}
 internal data class DexDetail(val owner: DexClass, val parent: String?, val interfaces: List<String>,
     val access: Int, val members: List<DexMember>)
 internal data class DexBody(val registers: Int, val inputs: Int, val outputs: Int, val units: Int, val words: List<Int>)
@@ -28,8 +30,9 @@ internal data class DexBody(val registers: Int, val inputs: Int, val outputs: In
 internal class DexReader(
     private val source: ReadWorkspace, private val entry: Entry, private val cancelled: () -> Boolean = { false },
 ) {
-    private val pages = object : LinkedHashMap<Int, ByteArray>(12, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, ByteArray>) = size > 8
+    private val bytes = WindowBytes(source, entry, cancelled) {
+        tick()
+        dexCheck(++reads <= 256, DexProblem.LIMIT)
     }
     private var reads = 0
     private var chars = 0
@@ -53,23 +56,9 @@ internal class DexReader(
         dexCheck(at >= 0 && size >= 0 && at <= length - size)
     }
 
-    private var cacheStart = -1
-    private var cache = byteArrayOf()
     private fun byte(at: Int): Int {
         range(at, 1)
-        val start = at / BLOCK_BYTES * BLOCK_BYTES
-        if (start != cacheStart) {
-            cache = pages.getOrPut(start) {
-                tick()
-                dexCheck(++reads <= 256, DexProblem.LIMIT)
-                val part = source.window(entry.ref, start.toLong(), BLOCK_BYTES, cancelled = cancelled)
-                if (part.total != entry.size || part.bytes.size != minOf(BLOCK_BYTES, length - start))
-                    throw WorkspaceException(Problem.CHANGED)
-                part.bytes
-            }
-            cacheStart = start
-        }
-        return cache[at - start].toInt() and 255
+        return bytes[at]
     }
     private fun short(at: Int) = byte(at) or (byte(at + 1) shl 8)
     private fun word(at: Int) = short(at) or (short(at + 2) shl 16)
@@ -230,6 +219,16 @@ internal class DexReader(
         val typeId = uint(at)
         val parent = word(at + 8).takeUnless { it == -1 }?.let { type(it, objectOnly = true) }
         val interfaces = typeList(uint(at + 12), true)
+        return DexDetail(owner, parent, interfaces, uint(at + 4), members(at, typeId, false))
+    }
+
+    // Read the encoded flags first. A project JNI query should not resolve all non-native prototypes.
+    fun nativeMembers(index: Int): List<DexMember> {
+        val at = classes.row(index)
+        return members(at, uint(at), true)
+    }
+
+    private fun members(at: Int, typeId: Int, nativeOnly: Boolean): List<DexMember> {
         val members = mutableListOf<DexMember>()
         val start = uint(at + 24)
         if (start != 0) {
@@ -245,10 +244,15 @@ internal class DexReader(
                     val diff = cursor.uleb()
                     dexCheck((pos == 0 || diff != 0) && diff <= 65535 - id)
                     id += diff
-                    val row = (if (method) methods else fields).row(id)
-                    dexCheck(short(row) == typeId && seen.add(method to id))
                     val flags = cursor.uleb()
                     val code = if (method) cursor.uleb() else 0
+                    if (nativeOnly && (!method || flags and 0x100 == 0)) {
+                        tick()
+                        return@repeat
+                    }
+                    val row = (if (method) methods else fields).row(id)
+                    dexCheck(short(row) == typeId && seen.add(method to id))
+                    if (nativeOnly) dexCheck(code == 0 && flags and 0x400 == 0)
                     if (code != 0) range(pointer(code, 4), 16)
                     val key = name(uint(row + 4))
                     val other = short(row + 2)
@@ -259,7 +263,7 @@ internal class DexReader(
                 }
             }
         }
-        return DexDetail(owner, parent, interfaces, uint(at + 4), members)
+        return members
     }
 
     fun body(member: DexMember): DexBody {

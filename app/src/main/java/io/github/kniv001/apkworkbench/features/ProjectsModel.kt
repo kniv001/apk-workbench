@@ -93,7 +93,7 @@ internal class ProjectsModel(application: Application) : AndroidViewModel(applic
         current.value = current.value.copy(request = request, busy = false)
     }
 
-    fun select(entry: Entry, explicit: Viewer?, dexClass: Int? = null) {
+    fun select(entry: Entry, explicit: Viewer?, dexClass: Int? = null, jni: io.github.kniv001.apkworkbench.core.objects.IndexRef? = null) {
         if (explicit == null && !FileOpening.hasDefault(entry.ref.path)) {
             choose(OpenRequest(entry))
             return
@@ -105,7 +105,7 @@ internal class ProjectsModel(application: Application) : AndroidViewModel(applic
                 workspace.read(entry.ref, cancelled = { !isActive }),
             )
             if (viewer == null) old.copy(request = OpenRequest(entry))
-            else old.copy(view = FileView(entry, viewer, dexClass = dexClass))
+            else old.copy(view = FileView(entry, viewer, dexClass = dexClass, jni = jni))
         }
     }
 

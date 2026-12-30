@@ -192,6 +192,7 @@ anchor = offset
                             owner = it
                             if (quickFilesOpen) onToggleFiles()
                         }, onOpenWith, onFailure)
+                        viewer == Viewer.SO -> SoPane(workspace, entry, onOpenWith, onFailure)
                         resources -> ResourcePane(workspace, entry, onLocate, onFailure)
                         !asHex || entry.size == 0L -> decoded()
                         !compare -> grid(chars)
@@ -210,7 +211,7 @@ anchor = offset
             }
         }
         HorizontalDivider()
-        if (!resources && !dex && editHost == null) PositionBar(
+        if ((asHex || viewer == Viewer.TEXT) && editHost == null) PositionBar(
             if (asHex) hexScroll else textScroll, if (asHex) stride else TEXT_UNIT,
             entry.size, workspace.snapshot.indexed,
         ) { at ->

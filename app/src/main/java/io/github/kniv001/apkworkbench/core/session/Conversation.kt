@@ -4,9 +4,13 @@ import io.github.kniv001.apkworkbench.core.objects.IndexRef
 import java.util.UUID
 
 internal const val MAX_INPUT = 4000
+internal const val MAX_ANSWER = 16384
 internal const val HISTORY_PAGE = 40
 
-internal enum class ReplyState { STREAMING, COMPLETE, CANCELLED, INTERRUPTED, FAILED, BLOCKED, STALE, RATE_LIMITED, PROVIDER_FAILED }
+internal enum class ReplyState {
+    STREAMING, COMPLETE, CANCELLED, INTERRUPTED, FAILED, BLOCKED, STALE, RATE_LIMITED, PROVIDER_FAILED,
+    OUTPUT_LIMIT, LOCAL_LIMIT, FILTERED, INCOMPLETE, TIMED_OUT, CONNECTION_FAILED, SERVICE_ERROR,
+}
 
 internal data class Turn(
     val prompt: String,

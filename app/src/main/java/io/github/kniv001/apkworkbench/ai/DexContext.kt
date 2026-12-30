@@ -51,10 +51,6 @@ internal fun DexFailure.safeMessage() = when (reason) {
     DexProblem.LIMIT -> "DEX read limit"
 }
 
-internal fun WorkspaceException.dexUnavailable() = problem in setOf(
-    Problem.APK_ENTRY, Problem.APK_METHOD, Problem.APK_PREFIX, Problem.LIMIT, Problem.RANGE,
-)
-
 internal fun dexAnswer(
     prompt: String, index: ProjectIndex, ws: ReadWorkspace, zh: Boolean, cancelled: () -> Boolean,
 ): String? {
@@ -99,7 +95,7 @@ internal fun dexAnswer(
             } catch (failure: DexFailure) {
                 append(if (zh) "未能解析此 DEX 或所选类。" else failure.safeMessage())
             } catch (failure: WorkspaceException) {
-                if (!failure.dexUnavailable()) throw failure
+                if (!failure.entryUnavailable()) throw failure
                 append(say("无法在读取限额内访问。", "Entry unavailable within limits."))
             }
         }

@@ -12,14 +12,16 @@ internal fun interface ReplyModel {
         cancelled: () -> Boolean): Flow<String> = stream(prompt, index)
 }
 
-/** Deterministic offline queries over the scoped index and on-demand DEX metadata. */
+/** Deterministic offline queries over the scoped index and on-demand DEX and ELF metadata. */
 internal class DemoModel(private val chinese: Boolean) : ReplyModel {
     private fun say(zh: String, en: String) = if (chinese) zh else en
 
     override fun inWorkspace(prompt: String, index: ProjectIndex,
         source: io.github.kniv001.apkworkbench.core.workspace.ReadWorkspace, cancelled: () -> Boolean): Flow<String> {
-        val dex = dexAnswer(prompt, index, source, chinese, cancelled)
-        return if (dex == null) stream(prompt, index) else kotlinx.coroutines.flow.flowOf(dex)
+        val result = jniAnswer(prompt, index, source, chinese, cancelled)
+            ?: dexAnswer(prompt, index, source, chinese, cancelled)
+            ?: soAnswer(prompt, index, source, chinese, cancelled)
+        return if (result == null) stream(prompt, index) else kotlinx.coroutines.flow.flowOf(result)
     }
 
     override fun stream(prompt: String, index: ProjectIndex): Flow<String> = flow {

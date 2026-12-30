@@ -12,7 +12,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -21,30 +20,6 @@ import io.github.kniv001.apkworkbench.R
 import io.github.kniv001.apkworkbench.core.dex.*
 import io.github.kniv001.apkworkbench.core.workspace.*
 import kotlinx.coroutines.*
-
-@Composable
-internal fun DexOrigins(files: List<Entry>, open: (Entry) -> Unit) {
-    var choose by remember { mutableStateOf(false) }
-    val title = stringResource(R.string.dex_files, files.size)
-    Row(Modifier.fillMaxWidth().testTag("dexOrigins").clickable {
-        if (files.size == 1) open(files.single()) else choose = true
-    }.padding(horizontal = 20.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(painterResource(R.drawable.ic_file), null, Modifier.size(20.dp), selectionColor())
-        Text(title, Modifier.weight(1f).padding(start = 12.dp), style = MaterialTheme.typography.titleSmall)
-        Icon(painterResource(R.drawable.ic_diagonal), null, Modifier.size(18.dp), MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-    HorizontalDivider(Modifier.padding(horizontal = 20.dp))
-    if (choose) AlertDialog(onDismissRequest = { choose = false }, title = { Text(title) }, text = {
-        LazyColumn(Modifier.heightIn(max = 360.dp)) {
-            items(files, key = { it.ref.path }) { entry ->
-                Column(Modifier.fillMaxWidth().clickable { choose = false; open(entry) }.padding(vertical = 12.dp)) {
-                    Text("./" + entry.ref.path, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Note("${entry.size} B")
-                }
-            }
-        }
-    }, confirmButton = { TextButton(onClick = { choose = false }) { Text(stringResource(R.string.cancel)) } })
-}
 
 @Composable
 private fun Note(value: String) {
@@ -242,7 +217,12 @@ private fun DexMembers(
     }
     if (item == null) return DexStatus(result.error, openWith)
     var query by rememberSaveable(index) { mutableStateOf("") }
-    var selected by remember(index) { mutableStateOf<DexMember?>(null) }
+    val jni = LocalJni.current
+    val target = jni?.target?.takeIf { it.path == entry.ref.path && it.dexClass == index }?.dexMethod
+    var selected by remember(index, target) {
+        mutableStateOf(item.members.singleOrNull { it.native && it.index == target })
+    }
+    if (target != null && item.members.none { it.native && it.index == target }) Note(stringResource(R.string.jni_missing))
     val filtered = remember(item, query) { item.members.filter { it.signature.contains(query.trim(), true) } }
     Filter(query, R.string.dex_find_member) { query = it }
     LazyColumn(Modifier.fillMaxWidth().testTag("dexMembers")) {
@@ -256,7 +236,7 @@ private fun DexMembers(
         }
         if (filtered.isEmpty()) item { Box(Modifier.padding(16.dp)) { Note(stringResource(R.string.dex_empty)) } }
         items(filtered) { member ->
-            val kind = stringResource(if (member.method) R.string.dex_method else R.string.dex_field)
+            val kind = if (member.native) "native" else stringResource(if (member.method) R.string.dex_method else R.string.dex_field)
             val offset = if (member.codeOffset == 0) "" else "  ·  0x" + member.codeOffset.toString(16)
             DexRow(member.signature, "$kind #${member.index}$offset",
                 (if (member.method) "method:" else "field:") + member.index) { selected = member }
@@ -273,16 +253,25 @@ private fun DexMembers(
         }
         DexPopup("#" + member.index, body.result?.let {
             item.owner.descriptor + "->" + member.signature + "\n\naccess_flags 0x" + member.access.toString(16) + "\n" + it
-        }, body.error, openWith) { selected = null }
+        }, body.error, openWith, onJni = if (member.native && jni != null) ({
+            selected = null
+            jni.declaration(entry, index, member.index)
+        }) else null) { selected = null }
     }
 }
 
 @Composable
-private fun DexPopup(title: String, text: String?, error: DexProblem?, openWith: () -> Unit, close: () -> Unit) {
+private fun DexPopup(title: String, text: String?, error: DexProblem?, openWith: () -> Unit,
+    onJni: (() -> Unit)? = null, close: () -> Unit,
+) {
     AlertDialog(onDismissRequest = close, title = { Text(title) }, text = {
         if (text == null) DexStatus(error) { close(); openWith() }
         else SelectionContainer {
             Text(text, Modifier.verticalScroll(rememberScrollState()), fontFamily = FontFamily.Monospace)
+        }
+    }, dismissButton = {
+        if (onJni != null) TextButton(onClick = onJni, modifier = Modifier.testTag("dexJni")) {
+            Text(stringResource(R.string.jni_link))
         }
     }, confirmButton = { TextButton(onClick = close) { Text(stringResource(R.string.close)) } })
 }

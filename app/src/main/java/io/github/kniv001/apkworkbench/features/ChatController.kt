@@ -1,6 +1,11 @@
 package io.github.kniv001.apkworkbench.features
 
 import io.github.kniv001.apkworkbench.ai.GoDenied
+import io.github.kniv001.apkworkbench.ai.GoOutputLimit
+import io.github.kniv001.apkworkbench.ai.GoResponseTooLarge
+import io.github.kniv001.apkworkbench.ai.GoFiltered
+import io.github.kniv001.apkworkbench.ai.GoIncomplete
+import io.github.kniv001.apkworkbench.ai.GoServiceError
 import io.github.kniv001.apkworkbench.ai.GoRateLimited
 import io.github.kniv001.apkworkbench.ai.GoModel
 import io.github.kniv001.apkworkbench.ai.GoProvider
@@ -38,6 +43,7 @@ internal class ChatController(
     val state = current.asStateFlow()
     private var workspace: ReadWorkspace? = null
     private var limit = HISTORY_PAGE
+    private class AnswerLimit : Exception()
     private class Running(var turn: Turn, val job: Job, var parts: Int = 0)
     private val streams = mutableMapOf<Long, Running>()
     private val book get() = current.value.conversation
@@ -130,6 +136,17 @@ internal class ChatController(
         current.value = current.value.copy(conversation = view.copy(references = refs))
     }
 
+    /** One write for a JNI pair. A full reference strip must never silently drop one side. */
+    fun referenceJni(session: Long, refs: List<IndexRef>) = post {
+        val view = book ?: return@post
+        val snapshot = workspace?.snapshot ?: return@post
+        if (session != view.selected || refs.size !in 1..2 || !refs.all(ProjectIndex(snapshot)::accepts)) return@post
+        val combined = (view.references + refs).distinct()
+        if (combined.size > MAX_LINKS) return@post
+        store.saveReferences(session, combined)
+        current.value = current.value.copy(conversation = view.copy(references = combined))
+    }
+
     fun send(session: Long, prompt: String, go: GoModel? = null, grant: WorkspaceGrant? = null) = post {
         val source = workspace ?: return@post
         val view = book ?: return@post
@@ -197,7 +214,17 @@ internal class ChatController(
                     val line = e.stackTrace.firstOrNull { it.className.startsWith("io.github.kniv001.apkworkbench") }?.lineNumber
                     android.util.Log.i("AW.Go", "failure=${e.javaClass.simpleName} line=$line")
                 }
-                post { finish(session, turn.id, if (go == null) ReplyState.FAILED else ReplyState.PROVIDER_FAILED) }
+                val status = when (e) {
+                    is GoOutputLimit -> ReplyState.OUTPUT_LIMIT
+                    is AnswerLimit, is GoResponseTooLarge -> ReplyState.LOCAL_LIMIT
+                    is GoFiltered -> ReplyState.FILTERED
+                    is GoIncomplete -> ReplyState.INCOMPLETE
+                    is GoServiceError -> ReplyState.SERVICE_ERROR
+                    is java.net.SocketTimeoutException -> ReplyState.TIMED_OUT
+                    is java.net.SocketException, is java.net.UnknownHostException -> ReplyState.CONNECTION_FAILED
+                    else -> if (go == null) ReplyState.FAILED else ReplyState.PROVIDER_FAILED
+                }
+                post { finish(session, turn.id, status) }
             }
         }
         streams[session] = Running(turn, job)
@@ -207,7 +234,13 @@ internal class ChatController(
 
     private fun receive(session: Long, delta: String) {
         val live = streams[session] ?: return
-        require(live.turn.answer.length + delta.length <= 16384)
+        val remaining = MAX_ANSWER - live.turn.answer.length
+        if (delta.length > remaining) {
+            // Checkpoint the fitting prefix without leaving half of a UTF-16 pair.
+            val prefix = live.turn.answer + delta.take(remaining)
+            live.turn = live.turn.copy(answer = if (prefix.last().isHighSurrogate()) prefix.dropLast(1) else prefix)
+            throw AnswerLimit()
+        }
         live.turn = live.turn.copy(answer = live.turn.answer + delta)
         // Keep the first fragment and periodic checkpoints. Never replay a partial answer.
         if (live.parts++ % 4 == 0) check(store.checkpoint(session, live.turn))

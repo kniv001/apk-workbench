@@ -81,7 +81,8 @@ internal fun ChatScreen(
                 positions.SaveableStateProvider(book.selected) {
                     key(book.selected) {
                         if (book.turns.isEmpty()) {
-                            StartChat(book.enabled, book.draft.isBlank() && book.references.isEmpty(), remote, grant, index.dexFiles.isNotEmpty()) {
+                            StartChat(book.enabled, book.draft.isBlank() && book.references.isEmpty(), remote, grant,
+                                index.dexFiles.isNotEmpty(), index.soFiles.isNotEmpty()) {
                                 chat.send(book.selected, it, remote, grant)
                             }
                         } else {
@@ -104,7 +105,7 @@ internal fun ChatScreen(
 }
 
 @Composable
-private fun StartChat(enabled: Boolean, suggest: Boolean, remote: GoModel?, grant: WorkspaceGrant?, hasDex: Boolean, send: (String) -> Unit) {
+private fun StartChat(enabled: Boolean, suggest: Boolean, remote: GoModel?, grant: WorkspaceGrant?, hasDex: Boolean, hasSo: Boolean, send: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     Column(
         Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 26.dp),
@@ -122,6 +123,9 @@ private fun StartChat(enabled: Boolean, suggest: Boolean, remote: GoModel?, gran
                 !enabled -> stringResource(R.string.chat_disabled_note)
                 grant != null -> stringResource(R.string.context_intro)
                 remote != null -> stringResource(R.string.go_note)
+                hasDex && hasSo && io.github.kniv001.apkworkbench.BuildConfig.JNI_BROWSER -> stringResource(R.string.jni_chat)
+                hasDex && hasSo -> stringResource(R.string.so_both)
+                hasSo -> stringResource(R.string.so_chat)
                 hasDex -> stringResource(R.string.dex_chat)
                 else -> stringResource(R.string.chat_note)
             },

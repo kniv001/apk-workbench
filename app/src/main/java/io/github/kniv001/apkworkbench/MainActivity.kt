@@ -25,6 +25,8 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.platform.testTag
 import io.github.kniv001.apkworkbench.core.objects.*
 import io.github.kniv001.apkworkbench.features.ChatScreen
+import io.github.kniv001.apkworkbench.features.LocalJni
+import io.github.kniv001.apkworkbench.features.jniNavigation
 import io.github.kniv001.apkworkbench.features.EditsScreen
 import io.github.kniv001.apkworkbench.features.LocalFileDraft
 import io.github.kniv001.apkworkbench.features.LocalEditHost
@@ -136,11 +138,19 @@ private fun Workbench(model: ProjectsModel) {
                 val area = if (showAll) null else scope
                 fun locate(ref: IndexRef) {
                     if (index.accepts(ref)) {
+                        if (ref.path != null && io.github.kniv001.apkworkbench.core.elf.soPath(ref.path)) {
+                            scope = null
+                            showAll = true
+                            page = "files"
+                            model.select(index.related(ref).single(), null, jni = ref.takeIf { it.soSymbol != null })
+                            return
+                        }
                         if (ref.dexClass != null) {
                             scope = null
                             showAll = true
                             page = "files"
-                            model.select(index.related(ref).single(), io.github.kniv001.apkworkbench.features.Viewer.DEX, ref.dexClass)
+                            model.select(index.related(ref).single(), io.github.kniv001.apkworkbench.features.Viewer.DEX, ref.dexClass,
+                                ref.takeIf { it.dexMethod != null })
                             return
                         }
                         reveal = ref.key
@@ -155,6 +165,16 @@ private fun Workbench(model: ProjectsModel) {
                         page = "chat"
                     }
                 }
+                val jni = jniNavigation(workspace, index, state.view?.jni, ::locate,
+                    canCite = { refs -> book != null && (book.references + refs).distinct().size <= MAX_LINKS },
+                    cite = { refs ->
+                        if (book != null) {
+                            model.chat.referenceJni(book.selected, refs)
+                            page = "chat"
+                        }
+                    },
+                    fail = { model.windowFailed(workspace, it) },
+                )
                 val editHost = remember(workspace) { model.editHost(workspace) }
                 EditError(editHost)
                 pages.SaveableStateProvider(page) {
@@ -169,7 +189,7 @@ private fun Workbench(model: ProjectsModel) {
                                 page = "files"
                                 if (entry != null) model.select(entry, null)
                             },
-                            canCite = ::canCite, onReference = ::cite,
+                            canCite = ::canCite, onReference = ::cite, jni = jni,
                         )
                         "files" -> Column(Modifier.fillMaxSize()) {
                             val listing = remember(area) { index.listing(area) }
@@ -187,7 +207,7 @@ private fun Workbench(model: ProjectsModel) {
                             }
                             Box(Modifier.weight(1f)) {
                                 CompositionLocalProvider(
-                                    LocalFileDraft provides { page = "edits" }, LocalEditHost provides editHost,
+                                    LocalFileDraft provides { page = "edits" }, LocalEditHost provides editHost, LocalJni provides jni,
                                 ) {
                                     WorkspaceScreen(
                                         workspace, listing, state.view, area?.name,

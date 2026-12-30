@@ -14,6 +14,10 @@ android {
         targetSdk = 36
         val dexBrowser = providers.gradleProperty("dexBrowser").orNull?.toBooleanStrict() ?: true
         buildConfigField("boolean", "DEX_BROWSER", dexBrowser.toString())
+        val soBrowser = providers.gradleProperty("soBrowser").orNull?.toBooleanStrict() ?: true
+        buildConfigField("boolean", "SO_BROWSER", soBrowser.toString())
+        val jniBrowser = providers.gradleProperty("jniBrowser").orNull?.toBooleanStrict() ?: true
+        buildConfigField("boolean", "JNI_BROWSER", (jniBrowser && dexBrowser && soBrowser).toString())
         versionCode = 1
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

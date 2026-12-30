@@ -1,0 +1,20 @@
+<resources>
+    <string name="jni_chat">Inspect files, DEX classes, native dependencies and JNI links</string>
+    <string name="jni_title">JNI links</string>
+    <string name="jni_find">Find method, library or export</string>
+    <string name="jni_notice">Static names only. Loading and runtime registration are unknown.</string>
+    <string name="jni_partial">Partial scan. Some files or records were skipped.</string>
+    <string name="jni_none">No links found. Runtime registration is still possible.</string>
+    <string name="jni_empty">No matches</string>
+    <string name="jni_all">All</string>
+    <string name="jni_pair">Cite both</string>
+    <string name="jni_short">Short name</string>
+    <string name="jni_params">Long name and parameters</string>
+    <string name="jni_ambiguous">Ambiguous name</string>
+    <string name="jni_unconfirmed">Export not confirmed</string>
+    <string name="jni_unpaired">Declaration not found</string>
+    <string name="jni_mismatch">ABI path mismatch</string>
+    <string name="jni_reverse">Find JNI declarations</string>
+    <string name="jni_link">View JNI links</string>
+    <string name="jni_missing">Method unavailable in this revision</string>
+</resources>
