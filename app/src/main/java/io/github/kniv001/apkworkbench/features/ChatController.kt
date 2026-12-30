@@ -164,7 +164,7 @@ internal class ChatController(
                     reply.stream(prompt, view.project, session, context)
                 } else {
                     source.verifySnapshot { !isActive }
-                    model.stream(prompt, index)
+                    model.inWorkspace(prompt, index, source) { !isActive }
                 }
                 ensureActive()
                 response.collect { delta ->

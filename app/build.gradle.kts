@@ -12,6 +12,8 @@ android {
         applicationId = "io.github.kniv001.apkworkbench"
         minSdk = 26
         targetSdk = 36
+        val dexBrowser = providers.gradleProperty("dexBrowser").orNull?.toBooleanStrict() ?: true
+        buildConfigField("boolean", "DEX_BROWSER", dexBrowser.toString())
         versionCode = 1
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

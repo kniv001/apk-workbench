@@ -277,6 +277,46 @@ class GoContractTest {
         }
     }
 
+    @Test fun dexToolUsesOnlyVisibleFilesAndReplaysNoRawCode() = runBlocking {
+        val data = InstrumentationRegistry.getInstrumentation().context.assets.open("browse-probe.dex").use { it.readBytes() }
+        val project = Project("own", "source")
+        ReadWorkspace.open(project, MemorySource("source", mapOf("one.dex" to data, "other.dex" to data))).use { ws ->
+            val ref = ProjectIndex(ws.snapshot).file("one.dex")
+            val index = ProjectIndex(ws.snapshot, listOf(ref))
+            fun context(access: WorkspaceAccess) = WorkspaceContext(ws, index, "directory", WorkspaceGrant(access), emptyList())
+            val meta = context(WorkspaceAccess.INDEX)
+            val args = JSONObject().put("path", "one.dex").put("class_index", 0)
+            assertTrue(meta.call("inspect_dex", args) { false }.has("error"))
+            assertFalse("inspect_dex" in WorkspaceTools.schema(meta.allowRead, meta.dexAvailable).toString())
+            val reader = context(WorkspaceAccess.FILES)
+            if (!BuildConfig.DEX_BROWSER) {
+                assertFalse(reader.dexAvailable)
+                assertTrue(reader.call("inspect_dex", args) { false }.has("error"))
+                return@use
+            }
+            for (bad in listOf("other.dex", "../one.dex", "/one.dex", "content://one.dex")) {
+                assertTrue(reader.call("inspect_dex", JSONObject().put("path", bad)) { false }.has("error"))
+            }
+            assertTrue(reader.call("inspect_dex", args.put("class_index", 1)) { false }.has("error"))
+            assertTrue(reader.call("inspect_dex", args.put("class_index", -1)) { false }.has("error"))
+            val fake = Fixture()
+            fake.replies += tool("inspect_dex", """{"path":"one.dex"}""")
+            fake.replies += tool("inspect_dex", """{"path":"one.dex","class_index":0,"query":"tone"}""", "member")
+            GoReply(regular, "test-only", fake).stream("methods", project.id, 1, reader).toList()
+            assertEquals(3, fake.bodies.size)
+            assertTrue("inspect_dex" in fake.bodies.first())
+            assertFalse("Palette" in fake.bodies.first())
+            assertTrue("dev.probe.Palette" in fake.bodies[1])
+            val reply = JSONObject(fake.bodies.last()).getJSONArray("messages")
+            val results = JSONObject(reply.getJSONObject(reply.length() - 1).getString("content"))
+            assertEquals(2, results.getJSONArray("items").length())
+            assertTrue("tone(I)I" in results.toString())
+            assertTrue(fake.bodies.none { "山海" in it || "other.dex" in it || "code_item" in it })
+            assertEquals(listOf(ref.copy(dexClass = 0)), reader.evidence)
+        }
+        Unit
+    }
+
     @Test fun fragmentedToolCallsReturnBoundedRangesAndSources() = runBlocking {
         openFixture().use { ws ->
             val fake = Fixture()

@@ -53,12 +53,12 @@ internal class WorkspaceTools {
     }
 
     companion object {
-        fun schema(files: Boolean): JSONArray {
+        fun schema(files: Boolean, dex: Boolean = false): JSONArray {
             val tools = JSONArray()
             fun add(name: String, description: String, required: String? = null, vararg params: String) {
                 val properties = JSONObject()
                 for (param in params) {
-                    val integer = param == "offset" || param == "length"
+                    val integer = param == "offset" || param == "length" || param == "class_index"
                     properties.put(param, JSONObject().put("type", if (integer) "integer" else "string"))
                 }
                 val schema = JSONObject().put("type", "object").put("properties", properties)
@@ -74,6 +74,9 @@ internal class WorkspaceTools {
                 "query", "query", "offset")
             if (files) add("read_file", "Read a relative file path. Byte offset from 0 and length 1..1536. UTF-8 or hex.",
                 "path", "path", "offset", "length")
+            if (files && dex) add("inspect_dex",
+                "Read static class definitions by path, or declared members with class_index. Optional query filters names. Continue with next_offset. IDs may include external references.",
+                "path", "path", "class_index", "query", "offset")
             return tools
         }
     }

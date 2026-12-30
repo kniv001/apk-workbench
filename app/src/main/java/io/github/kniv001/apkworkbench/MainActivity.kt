@@ -136,6 +136,13 @@ private fun Workbench(model: ProjectsModel) {
                 val area = if (showAll) null else scope
                 fun locate(ref: IndexRef) {
                     if (index.accepts(ref)) {
+                        if (ref.dexClass != null) {
+                            scope = null
+                            showAll = true
+                            page = "files"
+                            model.select(index.related(ref).single(), io.github.kniv001.apkworkbench.features.Viewer.DEX, ref.dexClass)
+                            return
+                        }
                         reveal = ref.key
                         page = "tree"
                     }
@@ -184,10 +191,10 @@ private fun Workbench(model: ProjectsModel) {
                                 ) {
                                     WorkspaceScreen(
                                         workspace, listing, state.view, area?.name,
-                                        canCite = { canCite(index.file(it.ref.path)) },
-                                        onCite = { cite(index.file(it.ref.path)) },
+                                        canCite = { entry, owner -> canCite(index.file(entry.ref.path).copy(dexClass = owner)) },
+                                        onCite = { entry, owner -> cite(index.file(entry.ref.path).copy(dexClass = owner)) },
                                         onLocate = { locate(index.file(it.ref.path)) },
-                                        onSelect = model::select, onClose = { page = "tree" },
+                                        onSelect = { entry, viewer -> model.select(entry, viewer) }, onClose = { page = "tree" },
                                         onFiles = model::showFiles, onChoose = model::choose,
                                         onFailure = { model.windowFailed(workspace, it) },
                                         onRefresh = { model.open(workspace.project.sourceKey) },

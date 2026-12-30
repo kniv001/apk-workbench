@@ -50,7 +50,7 @@
     <string name="access_index">工程索引</string>
     <string name="access_files">只读文件</string>
     <string name="access_index_hint">发送工程名、目录、大小及相关对话</string>
-    <string name="access_files_hint">包含索引，并允许模型按需读取并接收文件片段。引用可限定范围。</string>
+    <string name="access_files_hint">允许按需读取文件片段和 DEX 类、成员信息。引用限定到文件，类序号用于定位。</string>
     <string name="context_intro">可按工程索引提问，引用可限定范围</string>
     <string name="reply_code">代码</string>
     <string name="reply_table">表格</string>

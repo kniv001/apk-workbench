@@ -1,0 +1,275 @@
+package io.github.kniv001.apkworkbench.core.dex
+
+import io.github.kniv001.apkworkbench.core.workspace.*
+
+/** Physical path and snapshot are carried by Entry. An index is only meaningful inside that entry. */
+internal enum class DexProblem { VERSION, INVALID, LIMIT }
+internal class DexFailure(val reason: DexProblem, val recordOnly: Boolean = false) : Exception(reason.name)
+internal fun dexCheck(ok: Boolean, reason: DexProblem = DexProblem.INVALID) {
+    if (!ok) throw DexFailure(reason)
+}
+
+internal fun dexMagic(bytes: ByteArray) = bytes.size >= 8 && bytes[0] == 100.toByte() &&
+    bytes[1] == 101.toByte() && bytes[2] == 120.toByte() && bytes[3] == 10.toByte() &&
+    (4..6).all { bytes[it].toInt() in 48..57 } && bytes[7].toInt() == 0
+
+internal data class DexHeader(val version: String, val strings: Int, val types: Int, val fields: Int,
+    val methods: Int, val classes: Int)
+internal data class DexClass(val index: Int, val descriptor: String) {
+    val name get() = descriptor.substring(1, descriptor.length - 1).replace('/', '.')
+}
+internal data class DexMember(val method: Boolean, val index: Int, val signature: String, val access: Int,
+    val codeOffset: Int = 0)
+internal data class DexDetail(val owner: DexClass, val parent: String?, val interfaces: List<String>,
+    val access: Int, val members: List<DexMember>)
+internal data class DexBody(val registers: Int, val inputs: Int, val outputs: Int, val units: Int, val words: List<Int>)
+
+/** One short-lived decoder per request. No class loading, materialized bytecode graph or unbounded seeks. */
+internal class DexReader(
+    private val source: ReadWorkspace, private val entry: Entry, private val cancelled: () -> Boolean = { false },
+) {
+    private val pages = object : LinkedHashMap<Int, ByteArray>(12, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, ByteArray>) = size > 8
+    }
+    private var reads = 0
+    private var chars = 0
+    private var work = 0
+    private val length: Int
+    private val data: Int
+    private val strings: Table
+    private val types: Table
+    private val prototypes: Table
+    private val fields: Table
+    private val methods: Table
+    private val classes: Table
+    val header: DexHeader
+
+    private fun tick() {
+        if (cancelled()) throw WorkspaceException(Problem.CANCELLED)
+        dexCheck(++work <= 2_000_000, DexProblem.LIMIT)
+    }
+
+    private fun range(at: Int, size: Int) {
+        dexCheck(at >= 0 && size >= 0 && at <= length - size)
+    }
+
+    private var cacheStart = -1
+    private var cache = byteArrayOf()
+    private fun byte(at: Int): Int {
+        range(at, 1)
+        val start = at / BLOCK_BYTES * BLOCK_BYTES
+        if (start != cacheStart) {
+            cache = pages.getOrPut(start) {
+                tick()
+                dexCheck(++reads <= 256, DexProblem.LIMIT)
+                val part = source.window(entry.ref, start.toLong(), BLOCK_BYTES, cancelled = cancelled)
+                if (part.total != entry.size || part.bytes.size != minOf(BLOCK_BYTES, length - start))
+                    throw WorkspaceException(Problem.CHANGED)
+                part.bytes
+            }
+            cacheStart = start
+        }
+        return cache[at - start].toInt() and 255
+    }
+    private fun short(at: Int) = byte(at) or (byte(at + 1) shl 8)
+    private fun word(at: Int) = short(at) or (short(at + 2) shl 16)
+    private fun uint(at: Int) = word(at).also { dexCheck(it >= 0) }
+
+    private inner class Table(at: Int, val width: Int, max: Int = 65536) {
+        val count = uint(at)
+        val start = uint(at + 4)
+        init {
+            dexCheck(count <= max, DexProblem.LIMIT)
+            dexCheck((count == 0 && start == 0) || (count > 0 && start >= 112 && start % 4 == 0))
+            range(start, count * width)
+        }
+        fun row(i: Int): Int {
+            tick()
+            dexCheck(i in 0 until count)
+            return start + i * width
+        }
+    }
+
+    init {
+        dexCheck(entry.size <= 128L * 1024 * 1024, DexProblem.LIMIT)
+        length = entry.size.toInt()
+        dexCheck(length >= 112 && dexMagic(ByteArray(8) { byte(it).toByte() }))
+        val version = (4..6).map { byte(it).toChar() }.joinToString("")
+        dexCheck(version in setOf("035", "037", "038", "039", "040"), DexProblem.VERSION)
+        dexCheck(uint(32) == length && uint(36) == 112 && word(40) == 0x12345678)
+        data = uint(108)
+        dexCheck(data in 112 until length && data % 4 == 0 && uint(104) == length - data)
+        strings = Table(56, 4, 1_000_000)
+        types = Table(64, 4)
+        prototypes = Table(72, 12)
+        fields = Table(80, 8)
+        methods = Table(88, 8)
+        classes = Table(96, 32)
+        var end = 112
+        for (t in listOf(strings, types, prototypes, fields, methods, classes)) {
+            if (t.count == 0) continue
+            dexCheck(t.start >= end)
+            end = t.start + t.count * t.width
+        }
+        dexCheck(end <= data && classes.count <= types.count)
+        val map = pointer(uint(52), 4)
+        range(map, 28)
+        header = DexHeader(version, strings.count, types.count, fields.count, methods.count, classes.count)
+        // The map is normally at the very end. Seeking there eagerly expands an entire DEFLATE entry.
+        if (length <= BLOCK_BYTES) checkMap()
+    }
+
+    fun checkMap(): Int {
+        val map = pointer(uint(52), 4)
+        val count = uint(map)
+        dexCheck(count in 2..256)
+        range(map + 4, count * 12)
+        val listed = mutableMapOf<Int, Pair<Int, Int>>()
+        var last = -1
+        repeat(count) { i ->
+            val at = map + 4 + i * 12
+            val offset = uint(at + 8)
+            val n = uint(at + 4)
+            dexCheck(offset > last && offset < length && n > 0 && listed.put(short(at), n to offset) == null)
+            last = offset
+        }
+        dexCheck(listed[0] == (1 to 0) && listed[0x1000] == (1 to map))
+        listOf(strings, types, prototypes, fields, methods, classes).forEachIndexed { i, table ->
+            val pair = if (table.count == 0) null else table.count to table.start
+            dexCheck(listed[i + 1] == pair)
+        }
+        return count
+    }
+
+    private fun pointer(at: Int, alignment: Int = 1): Int {
+        dexCheck(at in data until length && at % alignment == 0)
+        return at
+    }
+
+    private inner class Cursor(var at: Int) {
+        fun next() = byte(at++)
+        fun uleb(): Int {
+            var value = 0
+            for (i in 0..4) {
+                val part = next()
+                if (i == 4) dexCheck(part <= 7)
+                value = value or ((part and 127) shl (7 * i))
+                if (part < 128) return value
+            }
+            throw DexFailure(DexProblem.INVALID)
+        }
+        fun continuation(): Int {
+            val b = next()
+            dexCheck(b in 128..191)
+            return b and 63
+        }
+    }
+
+    // Modified UTF-8 counts UTF-16 code units, including separately encoded surrogate pairs.
+    fun string(index: Int, max: Int = 65536): String {
+        val c = Cursor(pointer(uint(strings.row(index))))
+        val size = c.uleb()
+        if (size > max) throw DexFailure(DexProblem.LIMIT, recordOnly = true)
+        dexCheck(size <= 4_194_304 - chars, DexProblem.LIMIT)
+        chars += size
+        range(c.at, size + 1)
+        val result = CharArray(size)
+        for (i in result.indices) {
+            if (i % 1024 == 0) tick()
+            val a = c.next()
+            result[i] = when (a) {
+                in 1..127 -> a
+                in 192..223 -> (((a and 31) shl 6) or c.continuation()).also { dexCheck(it == 0 || it >= 128) }
+                in 224..239 -> (((a and 15) shl 12) or (c.continuation() shl 6) or c.continuation())
+                    .also { dexCheck(it >= 2048) }
+                else -> throw DexFailure(DexProblem.INVALID)
+            }.toChar()
+        }
+        dexCheck(c.next() == 0)
+        return result.concatToString()
+    }
+
+    private fun name(index: Int): String = string(index, 2048).also { s ->
+        dexCheck(s.isNotEmpty() && s.none { it.isISOControl() })
+    }
+
+    private fun type(index: Int, objectOnly: Boolean = false, allowVoid: Boolean = false): String {
+        val raw = name(uint(types.row(index)))
+        val base = raw.dropWhile { it == '[' }
+        dexCheck(raw.length - base.length <= 255 && (!objectOnly || raw == base))
+        when {
+            base.startsWith('L') -> dexCheck(base.length >= 3 && base.last() == ';' &&
+                base.substring(1, base.lastIndex).none { it == ';' || it == '[' || it == '.' })
+            objectOnly -> throw DexFailure(DexProblem.INVALID)
+            else -> dexCheck(base.length == 1 && (base[0] in "ZBSCIJFD" || (allowVoid && raw == "V")))
+        }
+        return raw
+    }
+
+    private fun typeList(at: Int, objects: Boolean): List<String> {
+        if (at == 0) return emptyList()
+        val n = uint(pointer(at, 4))
+        dexCheck(n <= 1024, DexProblem.LIMIT)
+        range(at + 4, n * 2)
+        return List(n) { type(short(at + 4 + it * 2), objectOnly = objects) }
+    }
+
+    fun owner(index: Int) = DexClass(index, type(uint(classes.row(index)), objectOnly = true))
+
+    private fun prototype(index: Int): String {
+        val at = prototypes.row(index)
+        val result = type(uint(at + 4), allowVoid = true)
+        val args = typeList(uint(at + 8), false)
+        dexCheck(args.sumOf { it.length } <= 8192, DexProblem.LIMIT)
+        return args.joinToString("", "(", ")") + result
+    }
+
+    fun detail(index: Int): DexDetail {
+        val at = classes.row(index)
+        val owner = owner(index)
+        val typeId = uint(at)
+        val parent = word(at + 8).takeUnless { it == -1 }?.let { type(it, objectOnly = true) }
+        val interfaces = typeList(uint(at + 12), true)
+        val members = mutableListOf<DexMember>()
+        val start = uint(at + 24)
+        if (start != 0) {
+            val cursor = Cursor(pointer(start))
+            val sizes = List(4) { cursor.uleb() }
+            dexCheck(sizes.sumOf { it.toLong() } <= 8192, DexProblem.LIMIT)
+            val seen = hashSetOf<Pair<Boolean, Int>>()
+            var total = 0
+            for ((group, count) in sizes.withIndex()) {
+                val method = group >= 2
+                var id = 0
+                repeat(count) { pos ->
+                    val diff = cursor.uleb()
+                    dexCheck((pos == 0 || diff != 0) && diff <= 65535 - id)
+                    id += diff
+                    val row = (if (method) methods else fields).row(id)
+                    dexCheck(short(row) == typeId && seen.add(method to id))
+                    val flags = cursor.uleb()
+                    val code = if (method) cursor.uleb() else 0
+                    if (code != 0) range(pointer(code, 4), 16)
+                    val key = name(uint(row + 4))
+                    val other = short(row + 2)
+                    val signature = if (method) key + prototype(other) else key + ":" + type(other)
+                    total += signature.length
+                    dexCheck(total <= 524288, DexProblem.LIMIT)
+                    members += DexMember(method, id, signature, flags, code)
+                }
+            }
+        }
+        return DexDetail(owner, parent, interfaces, uint(at + 4), members)
+    }
+
+    fun body(member: DexMember): DexBody {
+        dexCheck(member.method && member.codeOffset != 0)
+        val at = pointer(member.codeOffset, 4)
+        val units = uint(at + 12)
+        dexCheck(units <= (length - at - 16) / 2 && short(at) >= short(at + 2))
+        return DexBody(short(at), short(at + 2), short(at + 4), units,
+            List(minOf(units, 64)) { short(at + 16 + it * 2) })
+    }
+
+    fun verify() = source.verifySnapshot(cancelled)
+}

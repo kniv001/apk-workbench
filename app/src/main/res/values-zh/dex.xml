@@ -1,0 +1,20 @@
+<resources>
+    <string name="dex_files">DEX 类浏览 · %1$d</string>
+    <string name="dex_cite">引用类</string>
+    <string name="dex_classes">类 %1$d</string>
+    <string name="dex_strings">字符串 %1$d</string>
+    <string name="dex_counts">索引 · 类型 %1$d　字段 %2$d　方法 %3$d</string>
+    <string name="dex_version">暂不支持此 DEX 版本。</string>
+    <string name="dex_invalid">DEX 数据不完整或结构无效。</string>
+    <string name="dex_limit">超出本次读取上限。</string>
+    <string name="dex_find_string">搜索字符串</string>
+    <string name="dex_find_class">搜索类名或包名</string>
+    <string name="dex_find_member">筛选字段和方法</string>
+    <string name="dex_up">‹ 类列表</string>
+    <string name="dex_empty">没有匹配项</string>
+    <string name="dex_partial">仅列出部分结果</string>
+    <string name="dex_method">方法</string>
+    <string name="dex_field">字段</string>
+    <string name="dex_map">文件大小　%2$d B\n类定义　%3$d\n字符串　%4$d\n映射表　%1$d 项\n\n已核对映射表与头部索引，未验证全部代码和文件摘要。</string>
+    <string name="dex_chat">可查询文件和 DEX 类，引用类可查看声明的成员</string>
+</resources>

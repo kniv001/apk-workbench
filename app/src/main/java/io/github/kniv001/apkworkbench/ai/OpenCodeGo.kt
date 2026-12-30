@@ -175,7 +175,7 @@ internal class GoReply(
             val payload = JSONObject().put("model", name).put("stream", true)
                 .put("max_tokens", if (context == null) 512 else 1536)
                 .put("messages", messages)
-            if (tools) payload.put("tools", WorkspaceTools.schema(requireNotNull(context).allowRead))
+            if (tools) payload.put("tools", WorkspaceTools.schema(requireNotNull(context).allowRead, context.dexAvailable))
             val body = payload.toString()
             if (body.toByteArray().size > 96 * 1024 || cancelled()) throw GoDenied()
             val batch = WorkspaceTools()

@@ -8,11 +8,19 @@ import kotlinx.coroutines.flow.flow
 
 internal fun interface ReplyModel {
     fun stream(prompt: String, index: ProjectIndex): Flow<String>
+    fun inWorkspace(prompt: String, index: ProjectIndex, source: io.github.kniv001.apkworkbench.core.workspace.ReadWorkspace,
+        cancelled: () -> Boolean): Flow<String> = stream(prompt, index)
 }
 
-/** Deterministic offline adapter. Only answers about the project file index. */
+/** Deterministic offline queries over the scoped index and on-demand DEX metadata. */
 internal class DemoModel(private val chinese: Boolean) : ReplyModel {
     private fun say(zh: String, en: String) = if (chinese) zh else en
+
+    override fun inWorkspace(prompt: String, index: ProjectIndex,
+        source: io.github.kniv001.apkworkbench.core.workspace.ReadWorkspace, cancelled: () -> Boolean): Flow<String> {
+        val dex = dexAnswer(prompt, index, source, chinese, cancelled)
+        return if (dex == null) stream(prompt, index) else kotlinx.coroutines.flow.flowOf(dex)
+    }
 
     override fun stream(prompt: String, index: ProjectIndex): Flow<String> = flow {
         val output = answer(prompt, index)
@@ -37,8 +45,8 @@ internal class DemoModel(private val chinese: Boolean) : ReplyModel {
         }
         val structure = listOf("结构", "structure", "overview").any { it in query }
         if (!largest && !list && !structure && index.scope.isEmpty()) return say(
-            "这是离线模拟模型。可以问我“有哪些文件”或“哪个文件最大”。我只能查看文件名和大小。",
-            "This offline demo can list files or find the largest file. I only see names and sizes.",
+            "这是离线模拟模型。可以问我“有哪些文件”或“哪个文件最大”。可以在项目结构中引用相关文件。",
+            "This offline demo can list files or find the largest file. Cite files from project structure to narrow the results.",
         )
         if (index.count == 0) return say("这个工程还没有文件。", "This project has no files.")
         fun row(item: ProjectIndex.Item): String {

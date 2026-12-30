@@ -102,6 +102,7 @@ internal fun StructureScreen(
             }
             HorizontalDivider(Modifier.padding(horizontal = 20.dp))
         }
+        if (index.dexFiles.isNotEmpty()) DexOrigins(index.dexFiles) { onFiles(null, it) }
         Text(stringResource(if (index.indexed) R.string.index_metadata else R.string.tree_hint),
             Modifier.padding(horizontal = 20.dp, vertical = 8.dp), color = colors.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall)
@@ -189,7 +190,8 @@ internal fun ReferenceStrip(
                         Icon(painterResource(if (ref.path == null) R.drawable.ic_layers else R.drawable.ic_file),
                             null, Modifier.size(15.dp), colors.onSurfaceVariant)
                         Spacer(Modifier.width(6.dp))
-                        Text(ref.path?.let { "./$it" } ?: ref.area.label(), Modifier.widthIn(max = 170.dp),
+                        Text(ref.dexClass?.let { "#" + it + " · " + ref.path?.substringAfterLast('/') }
+                            ?: ref.path?.let { "./$it" } ?: ref.area.label(), Modifier.widthIn(max = 170.dp),
                             style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (!valid) Text(" · " + stringResource(R.string.cite_stale) + " " + ref.revision.take(6),
                             color = colors.error, style = MaterialTheme.typography.labelSmall)

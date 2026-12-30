@@ -2,6 +2,7 @@ package io.github.kniv001.apkworkbench.core.objects
 
 import io.github.kniv001.apkworkbench.core.workspace.*
 import java.security.MessageDigest
+import io.github.kniv001.apkworkbench.core.dex.dexPath
 
 /** The project tree classifies paths independently of optional resource decoding. */
 internal enum class Area {
@@ -33,8 +34,9 @@ internal enum class Area {
 /** A null path addresses an entire area. The source fingerprint never grants file access. */
 internal data class IndexRef(
     val project: String, val source: String, val revision: String, val area: Area, val path: String? = null,
+    val dexClass: Int? = null, // Position within the cited file, never a new grant.
 ) {
-    val key get() = path?.let { "file:$it" } ?: "area:" + area.name
+    val key get() = dexClass?.let { "dex:$it:$path" } ?: path?.let { "file:$it" } ?: "area:" + area.name
 }
 
 internal const val MAX_LINKS = 8
@@ -51,9 +53,15 @@ internal class ProjectIndex(private val snapshot: Snapshot, val scope: List<Inde
     fun group(area: Area) = IndexRef(id.projectId, binding, id.revision, area)
     fun file(path: String) = group(Area.of(path)).copy(path = path)
     fun members(area: Area) = grouped[area].orEmpty()
+    val dexFiles by lazy { visible.filter { dexPath(it.ref.path) } }
+    fun citeDex(entry: Entry, owner: Int?) {
+        require(entry in dexFiles)
+        cited += file(entry.ref.path).copy(dexClass = owner)
+    }
     fun accepts(ref: IndexRef): Boolean = ref.project == id.projectId && ref.source == binding &&
         ref.revision == id.revision && ref.area in grouped &&
-        (ref.path == null || (ref.path in byPath && Area.of(ref.path) == ref.area))
+        (ref.path == null || (ref.path in byPath && Area.of(ref.path) == ref.area)) &&
+        (ref.dexClass == null || (ref.dexClass in 0..65535 && ref.path != null && dexPath(ref.path)))
 
     fun related(ref: IndexRef): List<Entry> {
         require(accepts(ref))

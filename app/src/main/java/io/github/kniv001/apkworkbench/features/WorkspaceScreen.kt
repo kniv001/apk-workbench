@@ -36,8 +36,8 @@ internal fun WorkspaceScreen(
     snapshot: Snapshot,
     view: FileView?,
     filterKey: String?,
-    canCite: (Entry) -> Boolean,
-    onCite: (Entry) -> Unit,
+    canCite: (Entry, Int?) -> Boolean,
+    onCite: (Entry, Int?) -> Unit,
     onLocate: (Entry) -> Unit,
     onSelect: (Entry, Viewer?) -> Unit,
     onFailure: (Problem) -> Unit,
@@ -155,7 +155,8 @@ internal fun WorkspaceScreen(
                 views.SaveableStateProvider(selected.ref.path) {
                     FilePreview(
                         workspace, selected, view.viewer, stride, comparing, setComparison,
-                        canCite = canCite(selected), onCite = { onCite(selected) }, onLocate = onLocate,
+                        canCite = { canCite(selected, it) }, onCite = { onCite(selected, it) }, onLocate = onLocate,
+                        initialClass = view.dexClass,
                         onBack = if (wide) null else back,
                         onFailure = onFailure,
                         onOpenWith = { showOpenWith(selected) },

@@ -39,6 +39,8 @@ internal fun OpenWithDialog(path: String, apk: Boolean, onDismiss: () -> Unit, o
                 Spacer(Modifier.height(22.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     for (viewer in Viewer.entries) {
+                        val dex = viewer == Viewer.DEX
+                        if (dex && !io.github.kniv001.apkworkbench.core.dex.dexPath(path)) continue
                         val resources = viewer == Viewer.RESOURCES
                         if (resources && (!apk || !FileOpening.resourcePath(path))) continue
                         val hex = viewer == Viewer.HEX
@@ -64,13 +66,13 @@ internal fun OpenWithDialog(path: String, apk: Boolean, onDismiss: () -> Unit, o
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
-                                        if (resources) "ID" else if (hex) "01" else "Aa", fontFamily = FontFamily.Monospace,
+                                        if (dex) "D" else if (resources) "ID" else if (hex) "01" else "Aa", fontFamily = FontFamily.Monospace,
                                         fontWeight = FontWeight.SemiBold, color = tint,
                                         style = MaterialTheme.typography.titleLarge,
                                     )
                                 }
                                 Text(
-                                    stringResource(if (resources) R.string.res_viewer else if (hex) R.string.viewer_hex else R.string.viewer_text),
+                                    if (dex) "DEX" else stringResource(if (resources) R.string.res_viewer else if (hex) R.string.viewer_hex else R.string.viewer_text),
                                     style = MaterialTheme.typography.titleSmall,
                                 )
                             }

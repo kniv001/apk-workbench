@@ -81,7 +81,7 @@ internal fun ChatScreen(
                 positions.SaveableStateProvider(book.selected) {
                     key(book.selected) {
                         if (book.turns.isEmpty()) {
-                            StartChat(book.enabled, book.draft.isBlank() && book.references.isEmpty(), remote, grant) {
+                            StartChat(book.enabled, book.draft.isBlank() && book.references.isEmpty(), remote, grant, index.dexFiles.isNotEmpty()) {
                                 chat.send(book.selected, it, remote, grant)
                             }
                         } else {
@@ -104,7 +104,7 @@ internal fun ChatScreen(
 }
 
 @Composable
-private fun StartChat(enabled: Boolean, suggest: Boolean, remote: GoModel?, grant: WorkspaceGrant?, send: (String) -> Unit) {
+private fun StartChat(enabled: Boolean, suggest: Boolean, remote: GoModel?, grant: WorkspaceGrant?, hasDex: Boolean, send: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     Column(
         Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 26.dp),
@@ -122,6 +122,7 @@ private fun StartChat(enabled: Boolean, suggest: Boolean, remote: GoModel?, gran
                 !enabled -> stringResource(R.string.chat_disabled_note)
                 grant != null -> stringResource(R.string.context_intro)
                 remote != null -> stringResource(R.string.go_note)
+                hasDex -> stringResource(R.string.dex_chat)
                 else -> stringResource(R.string.chat_note)
             },
             style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,

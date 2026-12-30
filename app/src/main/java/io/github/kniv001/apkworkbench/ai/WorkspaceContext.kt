@@ -22,6 +22,7 @@ internal class WorkspaceContext(
     private val groups = linkedSetOf<IndexRef>()
     val evidence get() = ((reads + matches + groups) - index.scope.toSet()).take(MAX_LINKS)
     val allowRead = grant.access == WorkspaceAccess.FILES
+    val dexAvailable get() = allowRead && index.dexFiles.isNotEmpty()
     val sessionScope = JSONArray().put(grant.id).put(source.snapshot.id.revision)
         .put(JSONArray(index.scope.map { it.key }.sorted())).toString()
 
@@ -71,6 +72,7 @@ internal class WorkspaceContext(
         for (ref in index.scope) {
             val row = JSONObject().put("area", ref.area.name)
             ref.path?.let { row.put("path", it.shortened(512)).put("bytes", files.getValue(it).size) }
+            if (dexAvailable && ref.dexClass != null) row.put("class_index", ref.dexClass)
             refs.put(row)
         }
         val data = JSONObject().put("project", source.project.name.shortened(160)).put("kind", kind)
@@ -112,6 +114,27 @@ internal class WorkspaceContext(
                 if (query.isBlank() || query.length > 128) return invalid()
                 val found = files.keys.asSequence().filter { it.contains(query, ignoreCase = true) }
                 page(found, offset.toInt(), 24, cite = true)
+            }
+            "inspect_dex" -> {
+                if (!dexAvailable || privateFile(path) || path.length > 512) return invalid()
+                val entry = files[path]?.takeIf { it in index.dexFiles } ?: return invalid()
+                val owner = if (args.has("class_index")) {
+                    val value = number("class_index", -1)
+                    if (value !in 0L..65535L) return invalid()
+                    value.toInt()
+                } else null
+                val query = args.opt("query") ?: ""
+                if (query !is String || query.length > 128) return invalid()
+                try {
+                    val data = inspectDex(source, entry, owner, query, offset.toInt(), cancelled)
+                    reads += index.file(path).copy(dexClass = owner)
+                    data
+                } catch (e: io.github.kniv001.apkworkbench.core.dex.DexFailure) {
+                    JSONObject().put("error", e.safeMessage())
+                } catch (e: WorkspaceException) {
+                    if (!e.dexUnavailable()) throw e
+                    JSONObject().put("error", "DEX entry unavailable")
+                }
             }
             "read_file" -> {
                 if (!allowRead) return invalid()

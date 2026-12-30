@@ -50,7 +50,7 @@
     <string name="access_index">Index</string>
     <string name="access_files">Read files</string>
     <string name="access_index_hint">Share project name, paths, sizes and relevant chat history</string>
-    <string name="access_files_hint">Include the index and let the model request file excerpts. References narrow the scope.</string>
+    <string name="access_files_hint">Allow file excerpts and DEX classes and members. References limit files. Class numbers locate entries within a file.</string>
     <string name="context_intro">Ask about this project or add references to narrow the scope</string>
     <string name="reply_code">Code</string>
     <string name="reply_table">Table</string>

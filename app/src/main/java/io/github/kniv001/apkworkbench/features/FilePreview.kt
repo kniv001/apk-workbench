@@ -37,8 +37,9 @@ internal fun FilePreview(
     stride: Int,
     comparing: Boolean,
     setComparison: (Boolean) -> Unit,
-    canCite: Boolean,
-    onCite: () -> Unit,
+    canCite: (Int?) -> Boolean,
+    onCite: (Int?) -> Unit,
+    initialClass: Int?,
     onLocate: (Entry) -> Unit,
     onBack: (() -> Unit)?,
     onFailure: (Problem) -> Unit,
@@ -51,6 +52,10 @@ internal fun FilePreview(
     val phone = onBack != null
     val resources = viewer == Viewer.RESOURCES
     val asHex = viewer == Viewer.HEX
+    val dex = viewer == Viewer.DEX
+    var owner by remember(entry, viewer, initialClass) { mutableStateOf(initialClass) }
+    val allowed = canCite(owner)
+    androidx.activity.compose.BackHandler(dex && owner != null && !quickFilesOpen) { owner = null }
     val editHost = LocalEditHost.current?.takeIf { viewer == Viewer.TEXT && entry.editable() }
     val hexScroll = rememberLazyListState()
     val textScroll = rememberLazyListState()
@@ -84,7 +89,7 @@ internal fun FilePreview(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (onBack != null) {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = { if (dex && owner != null && !quickFilesOpen) owner = null else onBack() }) {
                     val label = when {
                         quickFilesOpen -> R.string.return_preview
                         comparing -> R.string.close_compare
@@ -124,9 +129,10 @@ internal fun FilePreview(
                     }
                 }
             }
-            TextButton(onClick = onCite, enabled = canCite, modifier = Modifier.testTag("citeFile")) {
+            TextButton(onClick = { onCite(owner) }, enabled = allowed, modifier = Modifier.testTag("citeFile")) {
                 Text(stringResource(when {
-                    !canCite -> R.string.cite_limit
+                    !allowed -> R.string.cite_limit
+                    owner != null -> R.string.dex_cite
                     editHost != null -> R.string.edit_cite
                     else -> R.string.cite
                 }))
@@ -182,6 +188,10 @@ anchor = offset
                             val slice = rememberWindow(workspace, entry, textScroll, TEXT_UNIT, onFailure)
                             DecodedText(slice, entry.size, textScroll, null) {}
                         }
+                        dex -> DexPane(workspace, entry, owner, {
+                            owner = it
+                            if (quickFilesOpen) onToggleFiles()
+                        }, onOpenWith, onFailure)
                         resources -> ResourcePane(workspace, entry, onLocate, onFailure)
                         !asHex || entry.size == 0L -> decoded()
                         !compare -> grid(chars)
@@ -200,7 +210,7 @@ anchor = offset
             }
         }
         HorizontalDivider()
-        if (!resources && editHost == null) PositionBar(
+        if (!resources && !dex && editHost == null) PositionBar(
             if (asHex) hexScroll else textScroll, if (asHex) stride else TEXT_UNIT,
             entry.size, workspace.snapshot.indexed,
         ) { at ->

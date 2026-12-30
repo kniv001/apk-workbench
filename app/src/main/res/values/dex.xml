@@ -1,0 +1,20 @@
+<resources>
+    <string name="dex_files">DEX browser · %1$d</string>
+    <string name="dex_cite">Cite class</string>
+    <string name="dex_classes">Classes %1$d</string>
+    <string name="dex_strings">Strings %1$d</string>
+    <string name="dex_counts">IDs · Types %1$d · Fields %2$d · Methods %3$d</string>
+    <string name="dex_version">Unsupported DEX version.</string>
+    <string name="dex_invalid">Incomplete or invalid DEX data.</string>
+    <string name="dex_limit">Read limit reached.</string>
+    <string name="dex_find_string">Search strings</string>
+    <string name="dex_find_class">Search classes or packages</string>
+    <string name="dex_find_member">Filter fields and methods</string>
+    <string name="dex_up">‹ Classes</string>
+    <string name="dex_empty">No matches</string>
+    <string name="dex_partial">Partial results</string>
+    <string name="dex_method">Method</string>
+    <string name="dex_field">Field</string>
+    <string name="dex_map">Size · %2$d B\nClasses · %3$d\nStrings · %4$d\nMap entries · %1$d\n\nMap checked against header indexes. Code and file digest not fully verified.</string>
+    <string name="dex_chat">Browse files and DEX classes, or cite a class to list its members</string>
+</resources>
