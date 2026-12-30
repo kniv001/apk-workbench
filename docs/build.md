@@ -32,7 +32,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 引用会把本轮查询限制在所选文件和分组的并集。未加引用时，授权覆盖当前工程。每轮最多执行 6 次只读查询，不写入文件、不运行 APK。只复用同一会话、同一授权、同一模型、同一版本及相同引用范围内的近期完整问答，较长内容会截短。先用内置示例测试，避免向外部模型发送敏感工程数据。
 
-## 只读资源溯源
+## 资源溯源
 
 导入单个 APK，在项目会话进入「项目结构 → 清单与资源溯源」。从启动入口、XML 里的资源引用，或资源表的搜索结果打开详情。切换目标密度可以核对命中的 ID、配置、表内偏移与文件路径。点路径可在结构树定位，再引用到会话。长按文件名仍可切换到原始文本或十六进制。无需模型或网络。
 
@@ -54,6 +54,20 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 实现参考 [Android 资源二进制结构](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/libs/androidfw/include/androidfw/ResourceTypes.h)、[配置选择](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/libs/androidfw/ResourceTypes.cpp)和[组件别名说明](https://developer.android.com/guide/topics/manifest/activity-alias-element)。
 
+## 二进制资源编辑与候选复读
+
+- 打开包内 `res/*.xml`，长按支持的 Android 尺寸或颜色属性。保存引用属性会将本处改为字面量，此后该处不再跟随共享值。
+- 在资源表中按 ID、名称或路径搜索，选择具体配置。点尺寸或颜色可编辑，长按 drawable、mipmap 的图片配置可改用表内已有的 PNG、JPEG 或 WebP 路径。图片内容不变。不同 ID 即使共享同一文件也可单独改指向。
+- 输入如 `28dp`、`27.5sp` 或 `#FF113355`。尺寸须能由 Android 复数格式精确表示。保留原资源 ID 与字符串池，不支持新增条目、改名、任意图片导入、复杂样式、语言变体或清单改写。
+- 点保存自动复核原包摘要、父版本、草稿修订和目标。未保存的修改进入「草稿箱与版本」，可从 XML 或资源表右上角菜单进入。版本变化后旧草稿需另存再核对。共享影响统计只计直接引用该 ID 的 XML 属性，不等于所有运行时使用点或特定设备最终命中数。
+- 在「草稿箱与版本」点「验证候选 APK」，核对列表后继续。只组装当前版本的已提交资源修改，排除普通文本与未提交草稿。候选不保留原签名，不会安装或发布。复读通过后原子替换应用私有缓存中的上次候选，验证失败时旧文件保留。系统可能清理缓存。
+
+写入与验证支持单 APK，输入上限 128 MiB，条目声明的未压缩大小合计上限 256 MiB。预检、编辑检查和候选组装使用临时源副本。请留出原包、候选及上次缓存的空间。影响统计最多扫描 1,024 份 XML 和 16 MiB 内容，显示至多 256 处引用，未完整统计时提示。只读查看沿用上面的读取预算，有已提交资源时还会流式核对来源。
+
+验证器重新打开源包和候选，核对条目集合、未选内容的摘要、选中条目中允许变化的字节位置、解析后的目标值及对齐。设备回归用新工作区再次解析。开发机可用 `aapt2 dump resources`、`aapt2 dump xmltree` 和 `zipalign -c -P 16 4` 交叉核对。实现参照 [Android 资源结构](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/libs/androidfw/include/androidfw/ResourceTypes.h) 和 [资源表打包要求](https://developer.android.com/about/versions/11/behavior-changes-11)。
+
+运行 `python scripts/resource_fixture.py --edit` 可重建无代码的 `edit-probe.apk`。导入后长按 `res/layout/first.xml` 的宽度，或在表中搜索 `notification_action_icon_size`，分别从原版将尺寸改到 28dp。前者只变一处，后者在两份布局中共影响四处。标准回归见 `CompiledEditsTest` 和 `ResourceWriteTest`。
+
 ## 文本编辑与恢复
 
 打开内置示例的 `config/palette.json`，或打开已授权目录、单个 APK 中的小型文本。轻触正文即可编辑。只查看不会创建草稿。
@@ -61,7 +75,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - **保存**会复读原条目，核对来源摘要、版本和草稿修订，成功后立即更新当前工程副本。右下角菜单可先对比改动。预检只验证编辑条件和文本编码，不检查 JSON 等格式的语义。
 - **未保存**的输入会在停顿约 350 毫秒后暂存，离开或切换文件时也会请求暂存。重开文件显示已保存版本。通过右下角菜单的「草稿箱与版本」或长按文件的「草稿箱」继续编辑。进程在落盘前被终止，最后一段输入可能丢失。
 - **版本记录**按整个工程撤销和恢复，每次显示受影响的路径和内容。版本前移或回退后，其他草稿仍可查看和比较。将旧草稿另存到当前版本时复制全文，保存前检查变化。撤销后再保存会建立新分支，旧记录仍可查阅。
-- **范围**为单个不超过 16 KiB 的 UTF-8 文本文件，例如 TXT、Markdown、JSON、CSV。每个快照最多 32 份草稿、128 次提交。APK 内的 `res/`、`META-INF/` 和二进制格式保留只读。原目录和 APK 不变，Hex、索引、引用与模型工具继续读原件。
+- **范围**为单个不超过 16 KiB 的 UTF-8 文本文件，例如 TXT、Markdown、JSON、CSV。每个快照最多 32 份草稿、128 次提交。APK 内的 `res/`、`META-INF/` 和二进制格式不走通用文本编辑器。原目录和 APK 不变，Hex、索引、引用与模型工具继续读原件。
 - **隔离**按工程、来源和快照划分，SQLite 事务一起更新版本指针、变更内容与请求记录。校验失败停止写入。移除工程时一并清除本地版本和草稿。
 
 设备回归见 `InlineEditTest` 和 `EditStorageTest`。额外的进程中断验证可在独立的 Debug 测试环境运行 `EditStorageTest#interruptedTransaction`，向 AndroidJUnitRunner 传入 `-e editProbe pause`。在 `AW.EditProbe` 出现写入标记后停止本应用的 Debug 进程，再向同一用例传入 `-e editProbe verify`。测试仅操作专用的 `edit-crash-probe.db`，应恢复原版本、保留草稿并允许重试。

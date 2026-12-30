@@ -116,6 +116,8 @@ internal fun EditsScreen(host: EditHost, onClose: () -> Unit) {
 internal fun EditError(host: EditHost) {
     host.error?.let { issue ->
         val message = when (issue) {
+            EditIssue.RESOURCE -> R.string.patch_invalid
+            EditIssue.CANDIDATE -> R.string.patch_failed
             EditIssue.FORMAT -> R.string.edit_issue_format
             EditIssue.SIZE -> R.string.edit_issue_size
             EditIssue.UNCHANGED -> R.string.edit_issue_unchanged
@@ -135,6 +137,13 @@ internal fun EditError(host: EditHost) {
 @Composable
 private fun EditList(panel: EditPanel, book: EditBook) {
     val drafts = book.drafts.asReversed()
+    var report by remember(book.head) { mutableStateOf<VerifiedApk?>(null) }
+    var confirm by remember { mutableStateOf(false) }
+    if (confirm) VerifyResources(book, onDismiss = { confirm = false }) {
+        confirm = false
+        panel.run({ panel.host.candidate(book.head) }) { report = it }
+    }
+    report?.let { CandidateReport(book.head, it) { report = null } }
     val current = book.current
     val redo = book.redo
     val colors = MaterialTheme.colorScheme
@@ -157,6 +166,10 @@ private fun EditList(panel: EditPanel, book: EditBook) {
                 if (panel.other) Text(stringResource(R.string.edit_old), color = colors.error)
                 Text(stringResource(R.string.edit_only), color = colors.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall)
+                if (book.compiled.isNotEmpty()) OutlinedButton(
+                    onClick = { confirm = true }, enabled = !panel.busy,
+                    modifier = Modifier.fillMaxWidth().testTag("candidate"),
+                ) { Text(stringResource(R.string.patch_verify)) }
                 if (drafts.isEmpty()) Text(stringResource(R.string.edit_empty), Modifier.padding(vertical = 12.dp))
                 Spacer(Modifier.height(4.dp))
             }
@@ -165,7 +178,7 @@ private fun EditList(panel: EditPanel, book: EditBook) {
             val state = if (draft.base != book.head) stringResource(R.string.edit_stale)
                 else stringResource(R.string.edit_base, draft.base.version, draft.revision)
             EditRow(stringResource(R.string.edit_draft, draft.number) + "  ·  " + state,
-                "./" + draft.path, "draft:" + draft.number) {
+                draft.caption, "draft:" + draft.number) {
                 if (!panel.busy) { panel.committed = null; panel.selection = draft }
             }
         }
@@ -180,7 +193,7 @@ private fun EditList(panel: EditPanel, book: EditBook) {
                 val draft = version.draft
                 val status = if (draft.number in active) "  ·  " + stringResource(R.string.edit_current_copy) else ""
                 EditRow(stringResource(R.string.edit_version, draft.base.version, version.number) + status,
-                    "./" + draft.path, "version:" + version.number) {
+                    draft.caption, "version:" + version.number) {
                     if (!panel.busy) panel.version = version
                 }
             }

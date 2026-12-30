@@ -1,6 +1,7 @@
 package io.github.kniv001.apkworkbench.data
 
 import android.util.Xml
+import io.github.kniv001.apkworkbench.core.edit.Draft
 import io.github.kniv001.apkworkbench.core.resources.*
 import io.github.kniv001.apkworkbench.core.workspace.*
 import org.xmlpull.v1.XmlPullParser
@@ -12,7 +13,7 @@ private const val MIB = 1024 * 1024
 
 internal data class ResourceDocument(
     val snapshot: SnapshotId, val xml: XmlNode?, val info: ManifestInfo?, val table: ResourceTable,
-    val manifest: XmlNode?, val gaps: Set<Gap>,
+    val manifest: XmlNode?, val gaps: Set<Gap>, val edits: List<Draft> = emptyList(),
 )
 
 private fun sourceValue(raw: String): ResourceValue {
@@ -80,7 +81,7 @@ internal class ResourceReader(private val workspace: ReadWorkspace, private val 
         return buffer
     }
 
-    fun open(entry: Entry): ResourceDocument {
+    fun open(entry: Entry, edits: List<Draft> = emptyList()): ResourceDocument {
         val path = entry.ref.path
         valid(files[path] == entry && path.startsWith("apk/"))
         val gaps = linkedSetOf<Gap>()
@@ -96,14 +97,18 @@ internal class ResourceReader(private val workspace: ReadWorkspace, private val 
             }
             null
         }
-        val xml = if (path == TABLE_PATH) null else optional { decodeXml(bytes(path, 2 * MIB)) }
+        val table = optional {
+            resourceTable(patchTable(bytes(TABLE_PATH, 12 * MIB), edits.filter { it.path == TABLE_PATH }), ::check)
+        } ?: ResourceTable(emptyList())
+        val xml = if (path == TABLE_PATH) null else optional {
+            decodeXml(patchXml(bytes(path, 2 * MIB), edits.filter { it.path == path }, table))
+        }
         val manifest = if (path == MANIFEST_PATH) xml else optional { decodeXml(bytes(MANIFEST_PATH, 2 * MIB)) }
         val info = manifest?.let { optional { it.manifest() } }
         if (info?.split == true) gaps.add(Gap.SPLIT)
-        val table = optional { resourceTable(bytes(TABLE_PATH, 12 * MIB), ::check) } ?: ResourceTable(emptyList())
         if (table.partial) gaps.add(Gap.UNSUPPORTED)
         workspace.verifySnapshot(cancelled)
-        return ResourceDocument(workspace.snapshot.id, xml, info.takeIf { path == MANIFEST_PATH }, table, manifest, gaps)
+        return ResourceDocument(workspace.snapshot.id, xml, info.takeIf { path == MANIFEST_PATH }, table, manifest, gaps, edits)
     }
 
     fun trace(doc: ResourceDocument, id: Int, dpi: Int, sdk: Int): ResourceTrace {
@@ -111,7 +116,7 @@ internal class ResourceReader(private val workspace: ReadWorkspace, private val 
         if (doc.snapshot != workspace.snapshot.id) throw WorkspaceException(Problem.CHANGED)
         val trace = doc.table.trace(id, dpi, sdk, doc.xml, { path ->
             try {
-                bytes("apk/$path", 4 * MIB)
+                patchXml(bytes("apk/$path", 4 * MIB), doc.edits.filter { it.path == "apk/$path" }, doc.table)
             } catch (error: WorkspaceException) {
                 if (error.problem in setOf(Problem.APK_ENTRY, Problem.APK_METHOD, Problem.APK_PREFIX)) {
                     throw DecodeFailure(Gap.UNSUPPORTED)

@@ -14,7 +14,7 @@ internal fun Entry.editable() = size in 0..TEXT_LIMIT.toLong() &&
     ref.path.substringAfterLast('.', "").lowercase() in formats &&
     !ref.path.startsWith("apk/META-INF/", ignoreCase = true) && !ref.path.startsWith("apk/res/")
 
-internal enum class EditIssue { FORMAT, SIZE, UNCHANGED, STALE, SOURCE, FULL, STORAGE, DAMAGED }
+internal enum class EditIssue { FORMAT, SIZE, UNCHANGED, STALE, SOURCE, FULL, STORAGE, DAMAGED, RESOURCE, CANDIDATE }
 internal class EditFailure(val issue: EditIssue) : Exception(issue.name)
 
 internal fun checkEdit(condition: Boolean, issue: EditIssue = EditIssue.STALE) {
@@ -34,7 +34,7 @@ internal data class EditScope(val project: String, val binding: String)
 internal data class Head(val version: Int = 0, val epoch: Long = 0)
 internal data class Draft(
     val scope: EditScope, val number: Int, val revision: Int, val base: Head,
-    val path: String, val origin: String, val before: String, val text: String,
+    val path: String, val origin: String, val before: String, val text: String, val field: String = "",
 )
 internal data class Review(val draft: Draft, val request: String = UUID.randomUUID().toString())
 internal data class Version(val number: Int, val review: Review) {
@@ -57,8 +57,9 @@ internal data class EditBook(
 
     val current get() = versions.getOrNull(head.version - 1)
     val redo get() = lineage(versions.size).firstOrNull { it.draft.base.version == head.version }
-    val overlay get() = lineage(head.version).map { it.draft }.distinctBy { it.path }.toList()
-    fun latest(path: String) = lineage(head.version).firstOrNull { it.draft.path == path }?.draft
+    val overlay get() = lineage(head.version).map { it.draft }.distinctBy { it.path to it.field }.toList()
+    fun latest(path: String, field: String = "") =
+        lineage(head.version).firstOrNull { it.draft.path == path && it.draft.field == field }?.draft
 
     fun verify() {
         fun valid(ok: Boolean) = checkEdit(ok, EditIssue.DAMAGED)
@@ -88,6 +89,7 @@ internal class Editing(private val ws: ReadWorkspace, private val store: EditSto
         EditScope(projectId, digest((projectId + "\u0000" + sourceKey + "\u0000" + revision).toByteArray()))
     }
     private val targets = snapshot.entries.filter { it.editable() }.associateBy { it.ref.path }
+    val resources = CompiledEdits(ws)
     val paths get() = targets.keys
 
     fun load(): EditBook {
@@ -122,7 +124,8 @@ internal class Editing(private val ws: ReadWorkspace, private val store: EditSto
 
     /** A fork copies the proposed value. The old draft stays on its original base. */
     fun fork(from: Draft, expected: Head): EditBook {
-        val fresh = begin(from.path)
+        val fresh = if (from.field.isEmpty()) begin(from.path)
+            else resources.inspect(load(), from.path, from.field).draft
         return store.update(scope) { book ->
             checkEdit(from in book.drafts && expected == book.head && fresh.base == expected)
             checkEdit(fresh.origin == from.origin, EditIssue.SOURCE)
@@ -132,7 +135,8 @@ internal class Editing(private val ws: ReadWorkspace, private val store: EditSto
 
     /** An interrupted or stale editor may preserve its own proposal, never advance the current version. */
     fun checkpoint(draft: Draft, text: String) = store.update(scope) { book ->
-        checkEdit(draft.scope == scope && draft.path in targets)
+        checkEdit(draft.scope == scope && (if (draft.field.isEmpty()) draft.path in targets
+            else draft.field.length <= 2048 && snapshot.entries.any { it.ref.path == draft.path }))
         validateText(text)
         if (draft.number == 0) {
             checkEdit(draft.revision == 0 && draft.before == draft.text)
@@ -152,6 +156,10 @@ internal class Editing(private val ws: ReadWorkspace, private val store: EditSto
     private fun validate(book: EditBook, draft: Draft) {
         checkEdit(draft in book.drafts && draft.base == book.head)
         checkEdit(book.versions.size < MAX_VERSIONS, EditIssue.FULL)
+        if (draft.field.isNotEmpty()) {
+            resources.validate(book, draft)
+            return
+        }
         val source = original(draft.path, draft.origin)
         val parent = book.latest(draft.path)
         checkEdit(parent == null || parent.origin == draft.origin, EditIssue.SOURCE)
@@ -180,11 +188,33 @@ internal class Editing(private val ws: ReadWorkspace, private val store: EditSto
         return updated.versions.single { it.review == review }
     }
 
+    /** Install only a verified private intermediate, and only while the selected head is current. */
+    fun candidate(expected: Head, folder: java.io.File): VerifiedApk {
+        val book = load()
+        checkEdit(book.head == expected)
+        checkEdit(folder.isDirectory || folder.mkdirs(), EditIssue.STORAGE)
+        val temp = java.io.File.createTempFile("pending-", ".tmp", folder)
+        try {
+            val result = resources.prepare(book, temp)
+            store.update(scope) {
+                checkEdit(it.head == expected && it.compiled == book.compiled)
+                ws.verifySnapshot()
+                java.nio.file.Files.move(temp.toPath(), folder.resolve(scope.binding + ".apk").toPath(),
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                it
+            }
+            return result
+        } finally {
+            temp.delete()
+        }
+    }
+
     /** Undo/redo also advance the epoch, so returning to the same content cannot revive an old check. */
     fun move(expected: Head, redo: Boolean) = store.update(scope) { book ->
         checkEdit(book.head == expected)
         val change = (if (redo) book.redo else book.current) ?: throw EditFailure(EditIssue.STALE)
-        original(change.draft.path, change.draft.origin)
+        if (change.draft.field.isEmpty()) original(change.draft.path, change.draft.origin)
+        else resources.checkSource(change.draft.origin)
         val target = if (redo) change.number else change.draft.base.version
         book.copy(head = Head(target, expected.epoch + 1))
     }

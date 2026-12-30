@@ -1,6 +1,8 @@
 package io.github.kniv001.apkworkbench.features
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import io.github.kniv001.apkworkbench.core.edit.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -33,9 +35,39 @@ internal fun ResourcePane(
 private fun ResourceContent(
     workspace: ReadWorkspace, entry: Entry, locate: (Entry) -> Unit, onFailure: (Problem) -> Unit,
 ) {
-    val document by produceState<ResourceDocument?>(null, workspace, entry) {
+    val host = LocalEditHost.current
+    var selected by rememberSaveable { mutableIntStateOf(0) }
+    var query by rememberSaveable { mutableStateOf("") }
+    val xmlScroll = rememberLazyListState()
+    val tableScroll = key(query) { rememberLazyListState() }
+    var refresh by remember { mutableIntStateOf(0) }
+    var pending by remember { mutableStateOf(false) }
+    var detail by remember { mutableStateOf<FieldInfo?>(null) }
+    fun edit(path: String, field: String) {
+        if (host == null || pending) return
+        pending = true
+        host.run({ host.editor.resources.inspect(host.editor.load(), path, field) }, {
+            pending = false
+            host.error = it
+        }) { detail = it; pending = false }
+    }
+    val document by produceState<ResourceDocument?>(null, workspace, entry, refresh) {
+        value = null
         try {
-            value = withContext(Dispatchers.IO) { ResourceReader(workspace) { !isActive }.open(entry) }
+            value = withContext(Dispatchers.IO) {
+                val approved = host?.editor?.load()?.compiled.orEmpty()
+                if (approved.isNotEmpty()) host?.editor?.resources?.checkSource(approved.first().origin) { !isActive }
+                ResourceReader(workspace) { !isActive }.open(entry, approved)
+            }
+        } catch (failure: EditFailure) {
+            host?.error = failure.issue
+            if (isActive) onFailure(Problem.CHANGED)
+        } catch (failure: android.database.SQLException) {
+            if (isActive) onFailure(Problem.STORAGE)
+        } catch (failure: SecurityException) {
+            if (isActive) onFailure(Problem.REVOKED)
+        } catch (failure: java.io.IOException) {
+            if (isActive) onFailure(Problem.UNAVAILABLE)
         } catch (failure: WorkspaceException) {
             if (isActive) onFailure(failure.problem)
         }
@@ -47,7 +79,6 @@ private fun ResourceContent(
     }
     val tabs = listOfNotNull(if (doc.info != null) R.string.res_launch else null,
         if (doc.xml != null) R.string.res_xml else null, R.string.res_table)
-    var selected by rememberSaveable { mutableIntStateOf(0) }
     var initialDpi by rememberSaveable { mutableIntStateOf(0) }
     var id by rememberSaveable { mutableStateOf<Int?>(null) }
     fun trace(target: Int, density: Int = 0) {
@@ -57,6 +88,11 @@ private fun ResourceContent(
     val active = tabs.getOrElse(selected) { tabs.first() }
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxSize().testTag("resourcePane")) {
+        val field = detail
+        if (host != null && field != null) {
+            FieldEditor(host, field) { detail = null; refresh++ }
+        }
+        if (pending) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (tabs.size > 1) Row(Modifier.fillMaxWidth()) {
             for ((i, title) in tabs.withIndex()) {
                 val chosen = title == active
@@ -70,11 +106,15 @@ private fun ResourceContent(
                 }
             }
         }
+        if (host != null && active != R.string.res_launch) ResourceActions()
         doc.gaps.forEach { GapNote(it) }
         when (active) {
             R.string.res_launch -> ManifestList(requireNotNull(doc.info), doc.table) { trace(it) }
-            R.string.res_xml -> XmlList(requireNotNull(doc.xml), doc.table) { trace(it) }
-            else -> TableList(doc.table, ::trace)
+            R.string.res_xml -> XmlList(requireNotNull(doc.xml), doc.table, xmlScroll,
+                if (host != null && entry.ref.path.startsWith("apk/res/")) { field -> edit(entry.ref.path, field) } else null
+            ) { trace(it) }
+            else -> TableList(doc.table, ::trace, query, { query = it }, tableScroll,
+                if (host != null) { field -> edit(TABLE_FILE, field) } else null)
         }
     }
     id?.let { target ->
@@ -151,7 +191,7 @@ private fun ManifestList(info: ManifestInfo, table: ResourceTable, trace: (Int) 
     }
 }
 
-private data class XmlLine(val depth: Int, val text: String, val ref: Int? = null)
+private data class XmlLine(val depth: Int, val text: String, val ref: Int? = null, val field: String? = null)
 
 private fun XmlNode.lines(table: ResourceTable) = buildList {
     fun visit(node: XmlNode, depth: Int) {
@@ -162,7 +202,7 @@ private fun XmlNode.lines(table: ResourceTable) = buildList {
             val id = table.reference(attr.value)
             val value = table.describe(attr.value).take(4096)
             val suffix = if (i == node.attributes.lastIndex) tail() else ""
-            add(XmlLine(depth + 1, attr.displayName + "=\"$value\"" + suffix, id))
+            add(XmlLine(depth + 1, attr.displayName + "=\"$value\"" + suffix, id, attr.editKey(table)))
         }
         if (node.text.isNotEmpty()) add(XmlLine(depth + 1, node.text))
         node.children.forEach { visit(it, depth + 1) }
@@ -172,15 +212,22 @@ private fun XmlNode.lines(table: ResourceTable) = buildList {
 }
 
 @Composable
-private fun XmlList(root: XmlNode, table: ResourceTable, trace: (Int) -> Unit) {
+private fun XmlList(root: XmlNode, table: ResourceTable, scroll: LazyListState, edit: ((String) -> Unit)?, trace: (Int) -> Unit) {
     val rows by produceState<List<XmlLine>>(emptyList(), root, table) {
         value = withContext(Dispatchers.Default) { root.lines(table) }
     }
     SelectionContainer {
-        LazyColumn(Modifier.fillMaxSize().testTag("xmlTree"), contentPadding = PaddingValues(12.dp)) {
+        LazyColumn(Modifier.fillMaxSize().testTag("xmlTree"), state = scroll, contentPadding = PaddingValues(12.dp)) {
             items(rows.size) { i ->
                 val row = rows[i]
-                val link = if (row.ref != null) Modifier.clickable { trace(row.ref) } else Modifier
+                val link = when {
+                    edit != null && row.field != null -> Modifier.combinedClickable(
+                        onClick = { if (row.ref != null) trace(row.ref) else edit(row.field) },
+                        onLongClick = { edit(row.field) },
+                    ).testTag("xml:" + row.field)
+                    row.ref != null -> Modifier.clickable { trace(row.ref) }
+                    else -> Modifier
+                }
                 Text(row.text, Modifier.fillMaxWidth().then(link)
                     .padding(start = (row.depth.coerceAtMost(7) * 10).dp, top = 4.dp, bottom = 4.dp),
                     style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace,
@@ -191,8 +238,10 @@ private fun XmlList(root: XmlNode, table: ResourceTable, trace: (Int) -> Unit) {
 }
 
 @Composable
-private fun TableList(table: ResourceTable, trace: (Int, Int) -> Unit) {
-    var query by rememberSaveable { mutableStateOf("") }
+private fun TableList(
+    table: ResourceTable, trace: (Int, Int) -> Unit, query: String, setQuery: (String) -> Unit,
+    scroll: LazyListState, edit: ((String) -> Unit)?,
+) {
     val rows by produceState(initialValue = table.entries, table, query) {
         val needle = query.trim()
         value = if (needle.isEmpty()) table.entries else withContext(Dispatchers.Default) {
@@ -203,17 +252,22 @@ private fun TableList(table: ResourceTable, trace: (Int, Int) -> Unit) {
         }
     }
     Column(Modifier.fillMaxSize()) {
-        OutlinedTextField(query, { query = it.take(120) }, Modifier.fillMaxWidth().padding(12.dp).testTag("resourceSearch"),
+        OutlinedTextField(query, { setQuery(it.take(120)) }, Modifier.fillMaxWidth().padding(12.dp).testTag("resourceSearch"),
             placeholder = { Text(stringResource(R.string.res_query), style = MaterialTheme.typography.bodySmall) },
             singleLine = true)
         Text(stringResource(R.string.res_size, table.byId.size, table.entries.size),
             Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         key(query) {
-            LazyColumn(Modifier.fillMaxSize().testTag("resourceRows")) {
+            LazyColumn(Modifier.fillMaxSize().testTag("resourceRows"), state = scroll) {
                 if (rows.isEmpty()) item { Text(stringResource(R.string.res_empty), Modifier.padding(16.dp)) }
                 items(rows) { row ->
-                    Column(Modifier.fillMaxWidth().testTag("res:" + row.id.hexId()).clickable { trace(row.id, row.config.dpi) }
+                    val field = row.editKey()
+                    val action = if (edit != null && field != null) Modifier.combinedClickable(
+                        onClick = { if (row.isImage()) trace(row.id, row.config.dpi) else edit(field) },
+                        onLongClick = { edit(field) },
+                    ) else Modifier.clickable { trace(row.id, row.config.dpi) }
+                    Column(Modifier.fillMaxWidth().testTag("res:" + row.id.hexId()).then(action)
                         .padding(horizontal = 16.dp, vertical = 10.dp)) {
                         Text(row.key, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(row.id.hexId() + " · " + row.config.label, color = selectionColor(),

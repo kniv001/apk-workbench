@@ -63,7 +63,7 @@ internal fun DraftEditor(
                 Icon(painterResource(R.drawable.ic_more), stringResource(R.string.edit_more))
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                book.drafts.filter { it.path == draft.path && it.number != draft.number }.forEach { other ->
+                book.drafts.filter { it.path == draft.path && it.field == draft.field && it.number != draft.number }.forEach { other ->
                     DropdownMenuItem(enabled = buffer.text == draft.text, text = {
                         Text(stringResource(R.string.edit_compare) + " · " + stringResource(R.string.edit_draft, other.number))
                     }, onClick = { menu = false; onCompare(other) }, modifier = Modifier.testTag("compare:" + other.number))
@@ -73,11 +73,12 @@ internal fun DraftEditor(
             }
         }
     }
-    Text("./" + draft.path, Modifier.padding(horizontal = 16.dp), maxLines = 2, overflow = TextOverflow.Ellipsis,
+    Text(draft.caption, Modifier.padding(horizontal = 16.dp), maxLines = 2, overflow = TextOverflow.Ellipsis,
         color = selectionColor())
     if (stale) Text(stringResource(R.string.edit_theirs), Modifier.padding(horizontal = 16.dp),
         color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
     Column(Modifier.fillMaxSize()) {
+        if (!stale && draft.field.isNotEmpty()) FieldScope(host, draft, buffer)
         EditorBody(buffer, stale, onFork = { confirm = R.string.edit_fork_note }, onSave = onSave)
     }
     if (confirm != 0) {
@@ -97,7 +98,7 @@ internal fun DraftEditor(
 }
 
 @Composable
-private fun ColumnScope.EditorBody(
+internal fun ColumnScope.EditorBody(
     buffer: TextBuffer, stale: Boolean, dismissSidebar: (() -> Unit)? = null, inbox: (() -> Unit)? = null, onFork: () -> Unit = {},
     onSave: (Version) -> Unit = {},
 ) {
@@ -174,7 +175,7 @@ internal fun ColumnScope.ChangeView(
     var full by remember { mutableStateOf(false) }
     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("./" + draft.path, color = selectionColor())
+        Text(draft.caption, color = selectionColor())
         if (from == to) Text(stringResource(R.string.edit_same))
         else Text(stringResource(R.string.edit_changes, diff.line, from.toByteArray().size, to.toByteArray().size),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

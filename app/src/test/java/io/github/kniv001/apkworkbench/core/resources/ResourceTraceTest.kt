@@ -90,6 +90,16 @@ class ResourceTraceTest {
             }
             assertEquals(2, edited)
             assertEquals(expected, resourceTable(bytes).entries)
+            val row = resourceTable(bytes).select(0x7f020000, 160, 35)
+            val change = io.github.kniv001.apkworkbench.core.edit.Draft(
+                io.github.kniv001.apkworkbench.core.edit.EditScope("probe", "test"), 1, 1,
+                io.github.kniv001.apkworkbench.core.edit.Head(), TABLE_FILE, "test",
+                "res/blue", "res/green", row.editKey()!!,
+            )
+            val modified = resourceTable(patchTable(bytes, listOf(change)))
+            assertEquals("res/green", modified.select(row.id, 160, 35).value.text)
+            assertEquals("res/blue", resourceTable(bytes).select(row.id, 160, 35).value.text)
+            assertEquals(expected.filterNot { it == row }, modified.entries.filterNot { it.editKey() == row.editKey() })
         }
     }
 

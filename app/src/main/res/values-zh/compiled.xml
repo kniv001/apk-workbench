@@ -1,0 +1,19 @@
+<resources>
+    <string name="patch_invalid">这个值或资源结构暂不支持写入。请核对单位、颜色或包内图片路径。</string>
+    <string name="patch_failed">候选包复读失败，未替换上次验证的文件。</string>
+    <string name="patch_verify">验证候选 APK</string>
+    <string name="patch_confirm">仅组装 V%1$d 中下列已保存的资源。排除草稿和普通文本修改。候选包未签名，仅供复读，不会安装。</string>
+    <string name="patch_verified">V%1$d · 复读通过</string>
+    <string name="patch_report">%1$d B · 已核对 %2$d 项未选内容\n资源表未压缩且已对齐。未签名，仅保留在本机缓存。</string>
+    <string name="patch_more">资源操作</string>
+    <string name="patch_tip">长按尺寸、颜色或图片配置进行编辑</string>
+    <string name="patch_local">局部属性</string>
+    <string name="patch_shared">共享资源</string>
+    <string name="patch_uses">XML 直接引用 · %1$d</string>
+    <string name="patch_partial">部分 XML 未统计</string>
+    <string name="patch_break_ref">保存会将此处的资源引用改为字面量，不再跟随共享值。</string>
+    <string name="patch_hint">输入尺寸（如 28dp）或颜色（#AARRGGBB）</string>
+    <string name="patch_pick">选择包内图片</string>
+    <string name="patch_affected">当前配置 · 仅统计直接引用</string>
+    <string name="patch_label">当前值 · %1$s</string>
+</resources>

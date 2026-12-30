@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import struct
+import sys
 import subprocess
 import tempfile
 import zipfile
@@ -24,6 +25,8 @@ def swatch(rgb):
 
 
 def main():
+    editing = "--edit" in sys.argv
+    output = APK.with_name("edit-probe.apk") if editing else APK
     sdk = Path(os.environ["ANDROID_HOME"])
     tool = sdk / "build-tools/36.0.0" / ("aapt2.exe" if os.name == "nt" else "aapt2")
     filters = """<intent-filter><action android:name="android.intent.action.MAIN"/>
@@ -49,6 +52,17 @@ def main():
         put("ids.txt", "".join(f"dev.probe.icons:{name} = {rid}\n" for name, rid in IDS.items()))
         put("res/drawable/linked.xml", f'<bitmap {NS} android:src="@drawable/mark"/>')
         put("res/values/alias.xml", '<resources><item type="drawable" name="shortcut">@drawable/linked</item></resources>')
+        if editing:
+            put("res/values/edits.xml", """<resources>
+                <dimen name="notification_action_icon_size">32dp</dimen>
+                <color name="accent">#FF113355</color>
+                </resources>""")
+            for name in ("first", "second"):
+                put(f"res/layout/{name}.xml", f"""<ImageView {NS}
+                    android:layout_width="@dimen/notification_action_icon_size"
+                    android:layout_height="@dimen/notification_action_icon_size"
+                    android:padding="4dp"
+                    android:src="@drawable/mark"/>""")
         for kind in ("drawable", "mipmap"):
             for density, color in (("mdpi", "2686de"), ("xhdpi", "18a478")):
                 put(f"res/{kind}-{density}/mark.png", swatch(color))
@@ -72,10 +86,10 @@ def main():
             files[dest] = files.pop(path)
         files["resources.arsc"] = table
         APK.parent.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(APK, "w") as out:
+        with zipfile.ZipFile(output, "w") as out:
             for path, data in sorted(files.items()):
                 out.writestr(zipfile.ZipInfo(path), data)
-    subprocess.run([tool, "dump", "resources", APK], check=True)
+    subprocess.run([tool, "dump", "resources", output], check=True)
 
 
 if __name__ == "__main__":

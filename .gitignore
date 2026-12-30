@@ -8,6 +8,7 @@ local.properties
 captures/
 *.apk
 !app/src/androidTest/assets/resource-probe.apk
+!app/src/androidTest/assets/edit-probe.apk
 *.aab
 *.jks
 *.keystore

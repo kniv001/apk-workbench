@@ -16,6 +16,7 @@ internal class EditHost(
 ) {
     val editor = Editing(ws, db)
     var error by mutableStateOf<EditIssue?>(null)
+    fun candidate(head: Head) = editor.candidate(head, db.candidates)
     fun load() = editor.load().let { it to db.otherSnapshots(it.scope) }
 
     fun <T> run(

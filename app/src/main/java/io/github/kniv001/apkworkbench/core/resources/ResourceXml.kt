@@ -3,7 +3,7 @@ package io.github.kniv001.apkworkbench.core.resources
 internal const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
 
 internal data class XmlAttribute(
-    val namespace: String, val name: String, val value: ResourceValue, val nameId: Int = 0,
+    val namespace: String, val name: String, val value: ResourceValue, val nameId: Int = 0, val offset: Int = -1,
 ) {
     val displayName get() = when (namespace) {
         ANDROID_NS -> "android:$name"
@@ -104,7 +104,7 @@ internal fun binaryXml(bytes: ByteArray): XmlNode {
                             val typed = node.value(attr + 12, pool)
                             val raw = node.int(attr + 8)
                             val value = if (typed.type == 0 && raw != -1) ResourceValue(3, 0, pool[raw]) else typed
-                            XmlAttribute(pool.optional(node.int(attr)), name, value, id)
+                            XmlAttribute(pool.optional(node.int(attr)), name, value, id, node.base + attr)
                         }
                         tree.open(pool[node.int(ext + 4)], pool.optional(node.int(ext)), node.int(8), attributes)
                     }

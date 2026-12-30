@@ -150,6 +150,45 @@ internal class ApkSource private constructor(
         }
     }
 
+    internal fun fingerprint(
+        output: java.io.OutputStream? = null, cancelled: () -> Boolean = { false },
+    ): String {
+        checkApk(directory.length <= 128L * 1024 * 1024, Problem.LIMIT)
+        val hash = java.security.MessageDigest.getInstance("SHA-256")
+        open().use { handle ->
+            val input = reader(handle)
+            var at = 0L
+            while (at < directory.length) {
+                val bytes = input.read(at, minOf(65536L, directory.length - at).toInt(), cancelled)
+                hash.update(bytes)
+                output?.write(bytes)
+                at += bytes.size
+            }
+        }
+        checkAccess()
+        return hash.digest().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+    }
+
+    /** A bounded private copy for a resource transaction. Never derive a host path from the archive. */
+    internal fun <T> withArchive(block: (File, String) -> T): T {
+        checkApk(directory.length <= 128L * 1024 * 1024, Problem.LIMIT)
+        val file = File.createTempFile("resource-", ".apk", cache)
+        try {
+            val sha = file.outputStream().buffered().use { fingerprint(it) }
+            ApkHandle(file.inputStream(), "").use {
+                val input = ArchiveReader(it) {}
+                val copy = ApkDirectory.parse(input) { false }
+                checkApk(copy.revision == directory.revision, Problem.CHANGED)
+                checkApk(copy.entries.sumOf { row -> row.size } <= 256L * 1024 * 1024, Problem.LIMIT)
+                copy.entries.forEach { row -> copy.payload(row, input) { false } }
+            }
+            checkAccess()
+            return block(file, sha)
+        } finally {
+            file.delete()
+        }
+    }
+
     fun stats() = lock.withLock { ApkStats(reads.get(), inflated.get(), cursor?.expanded ?: 0) }
     private fun discard() {
         val old = cursor

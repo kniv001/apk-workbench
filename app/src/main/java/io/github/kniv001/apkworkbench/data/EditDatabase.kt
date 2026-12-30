@@ -30,7 +30,15 @@ internal class EditDatabase(context: Context, name: String? = "edits.db") :
         throw EditFailure(EditIssue.DAMAGED)
     }
 
+    val candidates = java.io.File(context.cacheDir, "verified")
+
     fun forget(project: String) {
+        readableDatabase.rawQuery("SELECT binding FROM books WHERE project=?", arrayOf(project)).use {
+            while (it.moveToNext()) {
+                val id = it.getString(0)
+                if (id.matches(Regex("[0-9a-f]{64}"))) candidates.resolve("$id.apk").delete()
+            }
+        }
         writableDatabase.delete("books", "project=?", arrayOf(project))
     }
 
@@ -41,7 +49,7 @@ internal class EditDatabase(context: Context, name: String? = "edits.db") :
 
     private fun encode(d: Draft, request: String = "") = with(d) {
         JSONArray().put(number).put(revision).put(base.version).put(base.epoch).put(path)
-            .put(origin).put(before).put(text).put(request).toString()
+            .put(origin).put(before).put(text).put(request).apply { if (field.isNotEmpty()) put(field) }.toString()
     }
 
     private fun EditBook.rows() = buildMap {
@@ -83,7 +91,7 @@ internal class EditDatabase(context: Context, name: String? = "edits.db") :
         for ((slot, payload) in rows) {
             val row = JSONArray(payload)
             val d = Draft(scope, row.getInt(0), row.getInt(1), Head(row.getInt(2), row.getLong(3)),
-                row.getString(4), row.getString(5), row.getString(6), row.getString(7))
+                row.getString(4), row.getString(5), row.getString(6), row.getString(7), row.optString(9, ""))
             if (slot < 0) {
                 checkEdit(slot == -d.number, EditIssue.DAMAGED)
                 drafts.add(d)

@@ -1,0 +1,19 @@
+<resources>
+    <string name="patch_invalid">Unsupported value or structure. Check the unit, color or image path.</string>
+    <string name="patch_failed">Candidate verification failed. The previous file was retained.</string>
+    <string name="patch_verify">Verify candidate APK</string>
+    <string name="patch_confirm">Use only the saved resources listed below from V%1$d. Drafts and text edits are excluded. The unsigned candidate is for verification only.</string>
+    <string name="patch_verified">V%1$d · Verified</string>
+    <string name="patch_report">%1$d B · Unselected entries checked · %2$d\nResource table stored and aligned. Unsigned, in local cache only.</string>
+    <string name="patch_more">Resource actions</string>
+    <string name="patch_tip">Hold a size, color or image variant to edit</string>
+    <string name="patch_local">Local attribute</string>
+    <string name="patch_shared">Shared resource</string>
+    <string name="patch_uses">Direct XML references · %1$d</string>
+    <string name="patch_partial">Some XML files were not counted</string>
+    <string name="patch_break_ref">Saving replaces this reference with a local value. It will no longer follow the shared resource.</string>
+    <string name="patch_hint">Enter a dimension (28dp) or color (#AARRGGBB)</string>
+    <string name="patch_pick">Choose an image from this APK</string>
+    <string name="patch_affected">Selected configuration · Direct references only</string>
+    <string name="patch_label">Current value · %1$s</string>
+</resources>
