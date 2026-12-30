@@ -24,6 +24,8 @@ import androidx.compose.ui.unit.dp
 import io.github.kniv001.apkworkbench.R
 import io.github.kniv001.apkworkbench.core.objects.*
 import io.github.kniv001.apkworkbench.core.workspace.Entry
+import io.github.kniv001.apkworkbench.data.APK_KEY
+import io.github.kniv001.apkworkbench.data.MANIFEST_PATH
 
 @Composable
 internal fun Area.label() = stringResource(when (this) {
@@ -84,6 +86,21 @@ internal fun StructureScreen(
                 Spacer(Modifier.width(6.dp))
                 Text(stringResource(R.string.all_files))
             }
+        }
+        val manifest = remember(index) {
+            index.members(Area.CONFIG).firstOrNull {
+                it.ref.path == MANIFEST_PATH && it.ref.snapshot.sourceKey.startsWith(APK_KEY)
+            }
+        }
+        if (manifest != null) {
+            Row(Modifier.fillMaxWidth().testTag("resourceOrigin").clickable { onFiles(null, manifest) }
+                .padding(horizontal = 20.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(painterResource(R.drawable.ic_layers), null, Modifier.size(20.dp), selectionColor())
+                Text(stringResource(R.string.res_origin), Modifier.weight(1f).padding(start = 12.dp),
+                    style = MaterialTheme.typography.titleSmall)
+                Icon(painterResource(R.drawable.ic_diagonal), null, Modifier.size(18.dp), colors.onSurfaceVariant)
+            }
+            HorizontalDivider(Modifier.padding(horizontal = 20.dp))
         }
         Text(stringResource(if (index.indexed) R.string.index_metadata else R.string.tree_hint),
             Modifier.padding(horizontal = 20.dp, vertical = 8.dp), color = colors.onSurfaceVariant,

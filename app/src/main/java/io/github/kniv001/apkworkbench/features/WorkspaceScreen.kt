@@ -155,7 +155,7 @@ internal fun WorkspaceScreen(
                 views.SaveableStateProvider(selected.ref.path) {
                     FilePreview(
                         workspace, selected, view.viewer, stride, comparing, setComparison,
-                        canCite = canCite(selected), onCite = { onCite(selected) }, onLocate = { onLocate(selected) },
+                        canCite = canCite(selected), onCite = { onCite(selected) }, onLocate = onLocate,
                         onBack = if (wide) null else back,
                         onFailure = onFailure,
                         onOpenWith = { showOpenWith(selected) },

@@ -3,7 +3,7 @@ package io.github.kniv001.apkworkbench.core.objects
 import io.github.kniv001.apkworkbench.core.workspace.*
 import java.security.MessageDigest
 
-/** Only filename evidence is available in this iteration. Never infer runtime behaviour. */
+/** The project tree classifies paths independently of optional resource decoding. */
 internal enum class Area {
     UI, ASSETS, CONFIG, CODE, DATA, DOCS, OTHER;
 
@@ -24,7 +24,7 @@ internal enum class Area {
                 "dex", "so", "kt", "java", "kts", "smali", "js", "ts", "py", "cpp", "c", "h" -> CODE
                 "csv", "tsv", "sqlite", "sqlite3", "db", "jsonl" -> DATA
                 "md", "txt", "pdf", "log", "rst" -> DOCS
-                else -> OTHER
+                else -> if (path.startsWith("apk/res/")) ASSETS else OTHER
             }
         }
     }

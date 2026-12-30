@@ -38,7 +38,7 @@ internal fun FilePreview(
     setComparison: (Boolean) -> Unit,
     canCite: Boolean,
     onCite: () -> Unit,
-    onLocate: () -> Unit,
+    onLocate: (Entry) -> Unit,
     onBack: (() -> Unit)?,
     onFailure: (Problem) -> Unit,
     onOpenWith: () -> Unit,
@@ -48,6 +48,7 @@ internal fun FilePreview(
 ) {
     val colors = MaterialTheme.colorScheme
     val phone = onBack != null
+    val resources = viewer == Viewer.RESOURCES
     val asHex = viewer == Viewer.HEX
     val hexScroll = rememberLazyListState()
     val textScroll = rememberLazyListState()
@@ -58,7 +59,7 @@ internal fun FilePreview(
         row until minOf(entry.size, row + stride)
     } else null
     val hex = if (asHex) rememberWindow(workspace, entry, hexScroll, stride, onFailure) else null
-    val text = if (!asHex || compare) rememberWindow(workspace, entry, textScroll, TEXT_UNIT, onFailure) else null
+    val text = if (viewer == Viewer.TEXT || compare) rememberWindow(workspace, entry, textScroll, TEXT_UNIT, onFailure) else null
     var alignTextEnd by remember(entry, viewer) { mutableStateOf(false) }
     LaunchedEffect(alignTextEnd, text) {
         val slice = text?.slice ?: return@LaunchedEffect
@@ -101,7 +102,7 @@ internal fun FilePreview(
                 }
             }
             FileMenuAnchor(
-                path = entry.ref.path, onOpenWith = onOpenWith, onLocate = onLocate,
+                path = entry.ref.path, onOpenWith = onOpenWith, onLocate = { onLocate(entry) },
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("fileTitle"),
             ) {
                 Column(
@@ -171,6 +172,7 @@ anchor = offset
                         },
                 ) {
                     when {
+                        resources -> ResourcePane(workspace, entry, onLocate, onFailure)
                         !asHex || entry.size == 0L -> decoded()
                         !compare -> grid(chars)
                         stacked -> Column {
@@ -188,7 +190,7 @@ anchor = offset
             }
         }
         HorizontalDivider()
-        PositionBar(
+        if (!resources) PositionBar(
             if (asHex) hexScroll else textScroll, if (asHex) stride else TEXT_UNIT,
             entry.size, workspace.snapshot.indexed,
         ) { at ->

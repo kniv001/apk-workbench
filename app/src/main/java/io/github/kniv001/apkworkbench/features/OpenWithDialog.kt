@@ -19,7 +19,7 @@ import androidx.compose.ui.unit.dp
 import io.github.kniv001.apkworkbench.R
 
 @Composable
-internal fun OpenWithDialog(path: String, onDismiss: () -> Unit, onSelect: (Viewer) -> Unit) {
+internal fun OpenWithDialog(path: String, apk: Boolean, onDismiss: () -> Unit, onSelect: (Viewer) -> Unit) {
     val colors = MaterialTheme.colorScheme
     AlertDialog(
         modifier = Modifier.testTag("openWithDialog"),
@@ -39,6 +39,8 @@ internal fun OpenWithDialog(path: String, onDismiss: () -> Unit, onSelect: (View
                 Spacer(Modifier.height(22.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     for (viewer in Viewer.entries) {
+                        val resources = viewer == Viewer.RESOURCES
+                        if (resources && (!apk || !FileOpening.resourcePath(path))) continue
                         val hex = viewer == Viewer.HEX
                         val dark = colors.surface.luminance() < 0.5f
                         val tint = when {
@@ -62,13 +64,13 @@ internal fun OpenWithDialog(path: String, onDismiss: () -> Unit, onSelect: (View
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
-                                        if (hex) "01" else "Aa", fontFamily = FontFamily.Monospace,
+                                        if (resources) "ID" else if (hex) "01" else "Aa", fontFamily = FontFamily.Monospace,
                                         fontWeight = FontWeight.SemiBold, color = tint,
                                         style = MaterialTheme.typography.titleLarge,
                                     )
                                 }
                                 Text(
-                                    stringResource(if (hex) R.string.viewer_hex else R.string.viewer_text),
+                                    stringResource(if (resources) R.string.res_viewer else if (hex) R.string.viewer_hex else R.string.viewer_text),
                                     style = MaterialTheme.typography.titleSmall,
                                 )
                             }

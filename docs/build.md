@@ -32,6 +32,28 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 引用会把本轮查询限制在所选文件和分组的并集。未加引用时，授权覆盖当前工程。每轮最多执行 6 次只读查询，不写入文件、不运行 APK。只复用同一会话、同一授权、同一模型、同一版本及相同引用范围内的近期完整问答，较长内容会截短。先用内置示例测试，避免向外部模型发送敏感工程数据。
 
+## 只读资源溯源
+
+导入单个 APK，在项目会话进入「项目结构 → 清单与资源溯源」。从启动入口、XML 里的资源引用，或资源表的搜索结果打开详情。切换目标密度可以核对命中的 ID、配置、表内偏移与文件路径。点路径可在结构树定位，再引用到会话。长按文件名仍可切换到原始文本或十六进制。无需模型或网络。
+
+- 解析按需读取当前快照的文件。清单和 XML 各限 2 MiB，表限 12 MiB、10 万条配置记录。单次打开或溯源累计限 16 MiB，追踪限 12 层、32 次，最多展示 8 个静态图层。原件保持只读，超限、循环、缺失分包或未知格式提示未确认范围。
+- 支持 UTF-8 源 XML、二进制 XML、常规及稀疏资源表、资源别名与直接文件引用。按 Android 版本及密度匹配，其他限定配置不作推断。复合资源只显示成员数。共同引用来自当前表、清单与实际读到的 XML，未扫描代码、其他分包或所有布局。
+- 静态预览按内容识别 PNG、JPEG、WebP，也可显示纯色与简单填充矢量图层。不会加载目标应用的类或原生库，不模拟主题、系统遮罩、动画或桌面启动器合成。
+
+### 复现六组图标查询
+
+将 [无代码样本](../app/src/androidTest/assets/resource-probe.apk) 作为文件导入。样本由 [生成脚本](../scripts/resource_fixture.py) 使用本地 SDK 36 和 AAPT2 创建，运行 `python scripts/resource_fixture.py` 可重新生成。它只随设备测试包提供，不进入应用包。
+
+| 启动入口 | 图标 ID | mdpi · 160 | xhdpi · 320 |
+| --- | --- | --- | --- |
+| Main | `0x7f010000` drawable/mark | res/blue | res/green |
+| Alternate → Main | `0x7f020000` mipmap/mark | res/blue | res/green |
+| Shortcut → Main | `0x7f010002` drawable/shortcut | res/blue | res/green |
+
+第三个入口先引用 `0x7f010001`，经 `res/drawable/linked.xml` 的 `android:src` 回到 `0x7f010000`。两张图都没有扩展名。单测核对具体路径，设备测试另核对解码像素及导入前后的文件字节。
+
+实现参考 [Android 资源二进制结构](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/libs/androidfw/include/androidfw/ResourceTypes.h)、[配置选择](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/libs/androidfw/ResourceTypes.cpp)和[组件别名说明](https://developer.android.com/guide/topics/manifest/activity-alias-element)。
+
 ## 检查与复现
 
 ```sh

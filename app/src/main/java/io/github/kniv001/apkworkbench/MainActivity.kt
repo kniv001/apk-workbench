@@ -194,7 +194,7 @@ private fun Workbench(model: ProjectsModel) {
 
     state.request?.let { request ->
         OpenWithDialog(
-            path = request.entry.ref.path,
+            path = request.entry.ref.path, apk = request.entry.ref.snapshot.sourceKey.startsWith(APK_KEY),
             onDismiss = { model.choose(null) },
             onSelect = { viewer -> model.select(request.entry, viewer) },
         )

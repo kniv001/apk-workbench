@@ -7,6 +7,7 @@ local.properties
 .externalNativeBuild/
 captures/
 *.apk
+!app/src/androidTest/assets/resource-probe.apk
 *.aab
 *.jks
 *.keystore
