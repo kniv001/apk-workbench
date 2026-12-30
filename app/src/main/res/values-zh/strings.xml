@@ -3,14 +3,14 @@
     <string name="close">关闭</string>
     <string name="build_details">版本信息</string>
     <string name="sample_name">山海图集</string>
-    <string name="intro">仅查看所选目录中的文件，保留原件。</string>
-    <string name="bounds">最多 %1$d 个条目 · %2$d 层 · 可定位文件上限 2 GiB</string>
+    <string name="intro">可只读浏览本地目录或单个 APK，保留原件。</string>
+    <string name="bounds">目录最多 %1$d 项、%2$d 层。单个 APK 最多 32,768 个条目。</string>
     <string name="choose_folder">打开目录</string>
     <string name="try_sample">打开示例</string>
     <string name="recent">最近工程</string>
     <string name="empty_recent">还没有最近工程</string>
     <string name="forget_title">移除这个工程？</string>
-    <string name="forget_body">将移除“%1$s”的本地记录、会话和未发草稿，并释放目录授权。原文件会保留。</string>
+    <string name="forget_body">将移除“%1$s”的本地记录、会话和未发草稿，并释放读取授权。原文件会保留。</string>
     <string name="remove">移除工程</string>
     <string name="cancel">取消</string>
     <string name="loading">正在读取快照…</string>
@@ -26,10 +26,10 @@
     <string name="preview_empty">空文件</string>
     <string name="back_files">文件列表</string>
     <string name="problem_title">工作区提示</string>
-    <string name="unavailable">无法读取目录，请确认来源仍可用后重试。</string>
-    <string name="revoked">目录授权已失效。请重新选择目录以授予读取权限。</string>
+    <string name="unavailable">无法读取来源，请确认文件或目录仍可用。</string>
+    <string name="revoked">无法取得读取授权。请从系统选择器的内部存储中重新选择文件或目录。</string>
     <string name="changed">来源已发生变化，旧快照已关闭。请重新打开工程以检查新版本。</string>
-    <string name="limit">超出工作区限制。请选择更小的目录或缩小读取范围。</string>
+    <string name="limit">超过工作区限制，请选择较小的工程或缩小读取范围。</string>
     <string name="cancelled">读取已取消，来源没有被修改。</string>
     <string name="unsafe">检测到无效路径、同名冲突或不支持的条目。没有修改文件。</string>
     <string name="closed">工程已关闭，请重新打开。</string>
@@ -57,4 +57,12 @@
     <string name="project_root">工程目录</string>
     <string name="swap_panes">交换左右栏</string>
     <string name="go_up">上一级</string>
+    <string name="choose_apk">导入 APK</string>
+    <string name="apk_source">APK · 只读</string>
+    <string name="apk_directory">APK 目录损坏或格式不支持，已停止读取。</string>
+    <string name="not_apk">未找到有效的 AndroidManifest.xml，请选择单个 APK。</string>
+    <string name="apk_duplicate">APK 中存在重复路径或文件与目录重名，无法安全建立索引。</string>
+    <string name="apk_entry">当前条目已损坏，仍可浏览其他文件。</string>
+    <string name="apk_method">暂不支持此条目的压缩或加密方式，可继续浏览其他文件。</string>
+    <string name="apk_prefix">此压缩条目的按需展开上限为 128 MiB，请查看较靠前的内容。</string>
 </resources>

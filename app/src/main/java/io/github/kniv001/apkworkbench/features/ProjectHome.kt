@@ -21,11 +21,13 @@ import androidx.compose.ui.unit.dp
 import io.github.kniv001.apkworkbench.R
 import io.github.kniv001.apkworkbench.core.project.Project
 import io.github.kniv001.apkworkbench.data.SAMPLE
+import io.github.kniv001.apkworkbench.data.APK_KEY
 
 @Composable
 internal fun ProjectHome(
     recent: List<Project>,
     onPick: () -> Unit,
+    onApk: () -> Unit,
     onSample: () -> Unit,
     onDetails: () -> Unit,
     onOpen: (Project) -> Unit,
@@ -90,12 +92,17 @@ internal fun ProjectHome(
             items(results, key = { it.id }) { project ->
                 var expanded by remember { mutableStateOf(false) }
                 val sample = project.sourceKey == SAMPLE
+                val apk = project.sourceKey.startsWith(APK_KEY)
                 Row(
                     Modifier.fillMaxWidth().clickable { onOpen(project) }.heightIn(min = 68.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
-                        painterResource(if (sample) R.drawable.ic_terminal else R.drawable.ic_folder),
+                        painterResource(when {
+                            sample -> R.drawable.ic_terminal
+                            apk -> R.drawable.ic_layers
+                            else -> R.drawable.ic_folder
+                        }),
                         null, Modifier.size(22.dp),
                     )
                     Spacer(Modifier.width(14.dp))
@@ -105,7 +112,11 @@ internal fun ProjectHome(
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            stringResource(if (sample) R.string.memory else R.string.directory),
+                            stringResource(when {
+                                sample -> R.string.memory
+                                apk -> R.string.apk_source
+                                else -> R.string.directory
+                            }),
                             style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
                         )
                     }
@@ -129,24 +140,27 @@ internal fun ProjectHome(
         }
         Row(
             Modifier.fillMaxWidth().padding(vertical = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            TextButton(onClick = onSample, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                Text(stringResource(R.string.try_sample))
+            }
+            Spacer(Modifier.weight(1f))
             FilledTonalButton(
-                onClick = onSample, modifier = Modifier.heightIn(min = 48.dp),
+                onClick = onPick, modifier = Modifier.heightIn(min = 48.dp),
                 colors = ButtonDefaults.filledTonalButtonColors(
                     containerColor = colors.surfaceContainer, contentColor = colors.onSurface,
                 ),
-                contentPadding = PaddingValues(horizontal = 16.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp),
             ) {
-                Text(stringResource(R.string.try_sample))
+                Text(stringResource(R.string.choose_folder))
             }
             Button(
-                onClick = onPick, modifier = Modifier.heightIn(min = 48.dp),
-                contentPadding = PaddingValues(horizontal = 18.dp),
+                onClick = onApk, modifier = Modifier.heightIn(min = 48.dp).testTag("importApk"),
+                contentPadding = PaddingValues(horizontal = 14.dp),
             ) {
-                Icon(painterResource(R.drawable.ic_plus), null, Modifier.size(19.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.choose_folder))
+                Text(stringResource(R.string.choose_apk))
             }
         }
     }

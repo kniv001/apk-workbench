@@ -15,6 +15,10 @@ import io.github.kniv001.apkworkbench.core.workspace.Problem
 import io.github.kniv001.apkworkbench.core.workspace.ReadWorkspace
 import io.github.kniv001.apkworkbench.core.workspace.WorkspaceException
 import io.github.kniv001.apkworkbench.data.ProjectStore
+import io.github.kniv001.apkworkbench.data.ApkOpenFailure
+import io.github.kniv001.apkworkbench.data.APK_KEY
+import io.github.kniv001.apkworkbench.core.objects.ProjectIndex
+import io.github.kniv001.apkworkbench.core.apk.ApkSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -33,6 +37,13 @@ internal data class WorkbenchState(
     val request: OpenRequest? = null,
     val busy: Boolean = false,
     val problem: Problem? = null,
+    val problemSource: String? = null,
+    val retryApk: Boolean = false,
+    val index: ProjectIndex? = null,
+)
+
+private fun Problem.entryOnly() = this in setOf(
+    Problem.APK_ENTRY, Problem.APK_METHOD, Problem.APK_PREFIX, Problem.NOT_SEEKABLE,
 )
 
 internal class ProjectsModel(application: Application) : AndroidViewModel(application) {
@@ -52,15 +63,19 @@ internal class ProjectsModel(application: Application) : AndroidViewModel(applic
     }
 
     fun open(key: String, grant: Boolean = false) {
-        execute { old ->
+        execute(openingApk = key.startsWith(APK_KEY)) { old ->
             val (workspace, first) = store.open(key, grant) { !isActive }
             if (BuildConfig.DEBUG && workspace.snapshot.indexed) {
+                (workspace.indexedSource as? ApkSource)?.let {
+                    Log.i("AW.Apk", "mounted entries=${workspace.snapshot.entries.size} ${it.stats()}")
+                }
                 Log.i("AW.Window", "indexed entries=${workspace.snapshot.entries.size} source=${workspace.stats().bytesRead}")
             }
             val initial = first?.let { page ->
                 FileOpening.defaultViewer(page)?.let { FileView(workspace.snapshot.entries.first(), it, inDetail = false) }
             }
-            old.copy(recent = store.recent(), workspace = workspace, view = initial, request = null)
+            old.copy(recent = store.recent(), workspace = workspace, index = ProjectIndex(workspace.snapshot),
+                view = initial, request = null)
         }
     }
 
@@ -92,7 +107,7 @@ internal class ProjectsModel(application: Application) : AndroidViewModel(applic
 
     fun windowFailed(workspace: ReadWorkspace, failure: Problem) {
         if (workspace !== current.value.workspace || failure == Problem.CANCELLED) return
-        if (failure == Problem.NOT_SEEKABLE) {
+        if (failure.entryOnly()) {
             current.value = current.value.copy(view = null, problem = failure)
         } else {
             close()
@@ -122,9 +137,9 @@ internal class ProjectsModel(application: Application) : AndroidViewModel(applic
         current.value = current.value.copy(problem = null)
     }
 
-    private fun execute(operation: suspend kotlinx.coroutines.CoroutineScope.(WorkbenchState) -> WorkbenchState) {
+    private fun execute(openingApk: Boolean = false, operation: suspend kotlinx.coroutines.CoroutineScope.(WorkbenchState) -> WorkbenchState) {
         task?.cancel()
-        val previous = current.value.copy(problem = null, busy = false)
+        val previous = current.value.copy(problem = null, problemSource = null, retryApk = false, busy = false)
         current.value = previous.copy(busy = true)
         task = viewModelScope.launch {
             try {
@@ -139,13 +154,20 @@ internal class ProjectsModel(application: Application) : AndroidViewModel(applic
             } catch (error: Exception) {
                 if (!isActive) return@launch
                 val problem = when (error) {
+                    is ApkOpenFailure -> error.failure.problem
                     is WorkspaceException -> error.problem
                     is SecurityException -> Problem.REVOKED
                     else -> Problem.UNAVAILABLE
                 }
-                chat.attach(null)
-                previous.workspace?.close()
-                current.value = WorkbenchState(recent = previous.recent, problem = problem)
+                if (problem.entryOnly() && previous.workspace != null && error !is ApkOpenFailure) {
+                    current.value = previous.copy(problem = problem, request = null)
+                } else {
+                    chat.attach(null)
+                    previous.workspace?.close()
+                    current.value = WorkbenchState(recent = previous.recent, problem = problem,
+                        problemSource = (error as? ApkOpenFailure)?.title,
+                        retryApk = openingApk && (problem == Problem.REVOKED || problem == Problem.NOT_SEEKABLE))
+                }
             }
         }
     }

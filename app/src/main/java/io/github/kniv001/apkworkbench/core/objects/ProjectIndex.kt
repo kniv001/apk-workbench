@@ -12,16 +12,18 @@ internal enum class Area {
             val name = path.substringAfterLast('/').lowercase()
             val extension = name.substringAfterLast('.', "")
             val parent = path.substringBeforeLast('/', "").substringAfterLast('/').substringBefore('-').lowercase()
-            return when {
-                name == "androidmanifest.xml" -> CONFIG
-                parent in setOf("layout", "menu", "navigation") && extension == "xml" -> UI
-                parent in setOf("drawable", "mipmap", "values", "anim", "font", "color") -> ASSETS
-                extension in setOf("png", "jpg", "jpeg", "webp", "gif", "svg", "wav", "mp3", "ttf", "otf", "arsc") -> ASSETS
-                extension in setOf("html", "css", "htm") -> UI
-                extension in setOf("properties", "ini", "toml", "yaml", "yml", "json", "xml", "gradle") -> CONFIG
-                extension in setOf("dex", "so", "kt", "java", "kts", "smali", "js", "ts", "py", "cpp", "c", "h") -> CODE
-                extension in setOf("csv", "tsv", "sqlite", "sqlite3", "db", "jsonl") -> DATA
-                extension in setOf("md", "txt", "pdf", "log", "rst") -> DOCS
+            if (name == "androidmanifest.xml") return CONFIG
+            when (parent) {
+                "layout", "menu", "navigation" -> if (extension == "xml") return UI
+                "drawable", "mipmap", "values", "anim", "font", "color" -> return ASSETS
+            }
+            return when (extension) {
+                "png", "jpg", "jpeg", "webp", "gif", "svg", "wav", "mp3", "ttf", "otf", "arsc" -> ASSETS
+                "html", "css", "htm" -> UI
+                "properties", "ini", "toml", "yaml", "yml", "json", "xml", "gradle" -> CONFIG
+                "dex", "so", "kt", "java", "kts", "smali", "js", "ts", "py", "cpp", "c", "h" -> CODE
+                "csv", "tsv", "sqlite", "sqlite3", "db", "jsonl" -> DATA
+                "md", "txt", "pdf", "log", "rst" -> DOCS
                 else -> OTHER
             }
         }
@@ -62,7 +64,14 @@ internal class ProjectIndex(private val snapshot: Snapshot, val scope: List<Inde
     fun listing(area: Area?): Snapshot {
         if (area == null) return snapshot
         val entries = members(area)
-        val dirs = snapshot.directories.filter { dir -> entries.any { it.ref.path.startsWith("$dir/") } }
+        val ancestors = HashSet<String>()
+        for (entry in entries) {
+            var parent = entry.ref.path.substringBeforeLast('/', "")
+            while (parent.isNotEmpty() && ancestors.add(parent)) {
+                parent = parent.substringBeforeLast('/', "")
+            }
+        }
+        val dirs = snapshot.directories.filter { it in ancestors }
         return snapshot.copy(entries = entries, directories = dirs)
     }
 

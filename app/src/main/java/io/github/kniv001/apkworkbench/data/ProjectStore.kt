@@ -5,6 +5,7 @@ import android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
 import android.net.Uri
 import androidx.core.net.toUri
 import io.github.kniv001.apkworkbench.R
+import io.github.kniv001.apkworkbench.core.apk.ApkSource
 import io.github.kniv001.apkworkbench.core.project.Project
 import io.github.kniv001.apkworkbench.core.workspace.MemorySource
 import io.github.kniv001.apkworkbench.core.workspace.Problem
@@ -28,37 +29,57 @@ internal class ProjectStore(private val context: Context) {
 
     fun open(key: String, grant: Boolean, cancelled: () -> Boolean): ReadWorkspace.Opened {
         val prior = recent().find { it.sourceKey == key }
-        val tree = if (key == SAMPLE) null else key.toUri()
-        val alreadyHeld = tree != null && resolver.persistedUriPermissions.any { it.uri == tree && it.isReadPermission }
+        val apk = key.startsWith(APK_KEY)
+        val uri = if (key == SAMPLE) null else key.removePrefix(APK_KEY).toUri()
+        if (uri != null && uri.scheme != "content") throw WorkspaceException(Problem.UNSAFE)
+        val alreadyHeld = uri != null && resolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
         var acquired = false
         try {
-            val source = if (tree == null) {
-                sampleSource()
-            } else {
-                if (grant && !alreadyHeld) {
-                    resolver.takePersistableUriPermission(tree, FLAG_GRANT_READ_URI_PERMISSION)
+            val document = if (apk) ApkDocument(context, requireNotNull(uri)) else null
+            if (uri != null && grant && !alreadyHeld) {
+                try {
+                    resolver.takePersistableUriPermission(uri, FLAG_GRANT_READ_URI_PERMISSION)
                     acquired = true
+                } catch (denied: SecurityException) {
+                    // Some providers allow only the lifetime of the current document grant.
+                    if (document?.readable() != true) throw denied
                 }
-                TreeSource(resolver, tree)
             }
-            source.checkAccess()
-            val name = if (source is TreeSource) source.title() else context.getString(R.string.sample_name)
+            if (document != null && !document.readable()) throw WorkspaceException(Problem.REVOKED)
+            val tree = if (!apk && uri != null) TreeSource(resolver, uri) else null
+            tree?.checkAccess()
+            val name = document?.name() ?: tree?.title() ?: context.getString(R.string.sample_name)
             val project = prior?.copy(name = name) ?: Project(name, key)
-            val opened = ReadWorkspace.browse(project, source, cancelled = cancelled)
+            val opened = if (document == null) {
+                ReadWorkspace.browse(project, tree ?: sampleSource(), cancelled = cancelled)
+            } else {
+                try {
+                    val source = ApkSource.mount(key, document::open, context.cacheDir, project.id, cancelled)
+                    ReadWorkspace.browse(project, source, ApkSource.LIMITS, cancelled)
+                } catch (error: WorkspaceException) {
+                    throw ApkOpenFailure(name, error)
+                }
+            }
             if (cancelled()) throw WorkspaceException(Problem.CANCELLED)
             val record = JSONObject().put("source", key).put("name", name)
                 .put("revision", opened.workspace.snapshot.id.revision).put("opened", System.currentTimeMillis())
+            val previous = catalog.getString(project.id, null)
             save(project.id, record.toString())
+            if (cancelled()) {
+                opened.workspace.close()
+                save(project.id, previous)
+                throw WorkspaceException(Problem.CANCELLED)
+            }
             acquired = false
             return opened
         } finally {
-            if (acquired && tree != null) release(tree)
+            if (acquired && uri != null) release(uri)
         }
     }
 
     fun forget(project: Project) {
         save(project.id, null)
-        if (project.sourceKey != SAMPLE) release(project.sourceKey.toUri())
+        if (project.sourceKey != SAMPLE) release(project.sourceKey.removePrefix(APK_KEY).toUri())
     }
 
     // SharedPreferences treats a null string as removal. The KTX edit block discards

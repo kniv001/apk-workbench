@@ -4,14 +4,14 @@
     <string name="close">Close</string>
     <string name="build_details">Build details</string>
     <string name="sample_name">Atlas</string>
-    <string name="intro">Select a folder to browse. Your original files stay untouched.</string>
-    <string name="bounds">Entries ≤ %1$d · Depth ≤ %2$d · Seekable file ≤ 2 GiB</string>
+    <string name="intro">Browse a folder or a single APK. Original files stay untouched.</string>
+    <string name="bounds">Folder limits · entries ≤ %1$d · depth ≤ %2$d\nAPK limit · 32,768 entries</string>
     <string name="choose_folder">Open folder</string>
     <string name="try_sample">Open sample</string>
     <string name="recent">Recent projects</string>
     <string name="empty_recent">No recent projects</string>
     <string name="forget_title">Forget project?</string>
-    <string name="forget_body">Remove %1$s, its conversations and drafts, and release access to its folder. The original files will stay in place.</string>
+    <string name="forget_body">Remove %1$s, its conversations and drafts, and release read access. Original files will remain.</string>
     <string name="remove">Forget</string>
     <string name="cancel">Cancel</string>
     <string name="loading">Opening snapshot…</string>
@@ -27,10 +27,10 @@
     <string name="preview_empty">Empty file</string>
     <string name="back_files">Files</string>
     <string name="problem_title">Workspace notice</string>
-    <string name="unavailable">Cannot read this folder. Check that it is available and try again.</string>
-    <string name="revoked">Folder access expired. Select the folder again to grant read access.</string>
+    <string name="unavailable">Cannot read the source. Check the file or folder.</string>
+    <string name="revoked">Read access unavailable. Try selecting the file or folder under internal storage.</string>
     <string name="changed">The source changed. This snapshot has been closed. Reopen the project to inspect a new one.</string>
-    <string name="limit">This request exceeds a workspace limit. Choose a smaller folder or a shorter range.</string>
+    <string name="limit">Workspace limit reached. Choose a smaller project or range.</string>
     <string name="cancelled">Read cancelled. The source was not modified.</string>
     <string name="unsafe">An invalid path, duplicate name or unsupported entry was found. No file was modified.</string>
     <string name="closed">The project is closed. Reopen it to continue.</string>
@@ -59,4 +59,12 @@
     <string name="project_root">Project root</string>
     <string name="swap_panes">Swap panes</string>
     <string name="go_up">Parent folder</string>
+    <string name="choose_apk">Open APK</string>
+    <string name="apk_source">APK · Read only</string>
+    <string name="apk_directory">The APK directory is damaged or unsupported. Reading stopped.</string>
+    <string name="not_apk">No AndroidManifest.xml found. Select a single APK.</string>
+    <string name="apk_duplicate">Duplicate or conflicting paths prevent safe indexing.</string>
+    <string name="apk_entry">This entry is damaged. Other files are still available.</string>
+    <string name="apk_method">This entry uses an unsupported format. Other files are still available.</string>
+    <string name="apk_prefix">This compressed entry has a 128 MiB preview limit. Choose an earlier position.</string>
 </resources>

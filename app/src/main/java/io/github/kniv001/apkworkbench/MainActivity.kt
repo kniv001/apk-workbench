@@ -1,5 +1,12 @@
 package io.github.kniv001.apkworkbench
 
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.core.content.IntentCompat
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.storage.StorageManager
+import android.provider.DocumentsContract
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -29,10 +36,28 @@ import io.github.kniv001.apkworkbench.core.workspace.Limits
 import io.github.kniv001.apkworkbench.core.workspace.Problem
 import kotlinx.coroutines.delay
 import io.github.kniv001.apkworkbench.data.SAMPLE
+import io.github.kniv001.apkworkbench.data.APK_KEY
 import io.github.kniv001.apkworkbench.features.OpenWithDialog
 import io.github.kniv001.apkworkbench.features.ProjectHome
 import io.github.kniv001.apkworkbench.features.ProjectsModel
 import io.github.kniv001.apkworkbench.features.WorkspaceScreen
+
+/** The system still grants just the document the user selects. Only the initial location changes. */
+private class PickApk : ActivityResultContract<Boolean, Uri?>() {
+    private val document = ActivityResultContracts.OpenDocument()
+    override fun parseResult(resultCode: Int, intent: Intent?) = document.parseResult(resultCode, intent)
+
+    override fun createIntent(context: Context, input: Boolean): Intent {
+        val intent = document.createIntent(context, arrayOf("*/*"))
+        if (input && Build.VERSION.SDK_INT >= 29) {
+            val volume = context.getSystemService(StorageManager::class.java).primaryStorageVolume
+            val root = IntentCompat.getParcelableExtra(volume.createOpenDocumentTreeIntent(),
+                DocumentsContract.EXTRA_INITIAL_URI, Uri::class.java)
+            if (root != null) intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, root)
+        }
+        return intent
+    }
+}
 
 class MainActivity : ComponentActivity() {
     private val projects by viewModels<ProjectsModel>()
@@ -74,6 +99,10 @@ class MainActivity : ComponentActivity() {
 private fun Workbench(model: ProjectsModel) {
     val state by model.state.collectAsState()
     var showDetails by rememberSaveable { mutableStateOf(false) }
+    val apkContract = remember { PickApk() }
+    val apkPicker = rememberLauncherForActivityResult(apkContract) { uri ->
+        if (uri != null) model.open(APK_KEY + uri, grant = true)
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) model.open(uri.toString(), grant = true)
     }
@@ -84,6 +113,7 @@ private fun Workbench(model: ProjectsModel) {
             ProjectHome(
                 recent = state.recent,
                 onPick = { picker.launch(null) },
+                onApk = { apkPicker.launch(false) },
                 onSample = { model.open(SAMPLE) },
                 onDetails = { showDetails = true },
                 onOpen = { model.open(it.sourceKey) },
@@ -91,7 +121,7 @@ private fun Workbench(model: ProjectsModel) {
             )
         } else {
             key(workspace.snapshot.id) {
-                val index = remember { ProjectIndex(workspace.snapshot) }
+                val index = requireNotNull(state.index)
                 val chat by model.chat.state.collectAsState()
                 val book = chat.conversation?.takeIf { it.project == workspace.project.id }
                 val pages = rememberSaveableStateHolder()
@@ -202,12 +232,30 @@ private fun Workbench(model: ProjectsModel) {
             Problem.UNAVAILABLE -> R.string.unavailable
             Problem.NOT_SEEKABLE -> R.string.not_seekable
             Problem.STORAGE -> R.string.storage
+            Problem.APK_DIRECTORY -> R.string.apk_directory
+            Problem.NOT_APK -> R.string.not_apk
+            Problem.APK_DUPLICATE -> R.string.apk_duplicate
+            Problem.APK_ENTRY -> R.string.apk_entry
+            Problem.APK_METHOD -> R.string.apk_method
+            Problem.APK_PREFIX -> R.string.apk_prefix
         }
         AlertDialog(
             onDismissRequest = model::dismissProblem,
-            title = { Text(stringResource(R.string.problem_title)) },
+            title = { Text(state.problemSource ?: stringResource(R.string.problem_title), maxLines = 2) },
             text = { Text(stringResource(message)) },
-            confirmButton = { TextButton(onClick = model::dismissProblem) { Text(stringResource(R.string.close)) } },
+            confirmButton = {
+                if (state.retryApk) {
+                    TextButton(onClick = {
+                        model.dismissProblem()
+                        apkPicker.launch(true)
+                    }) { Text(stringResource(R.string.choose_apk)) }
+                } else {
+                    TextButton(onClick = model::dismissProblem) { Text(stringResource(R.string.close)) }
+                }
+            },
+            dismissButton = {
+                if (state.retryApk) TextButton(onClick = model::dismissProblem) { Text(stringResource(R.string.close)) }
+            },
         )
     }
 
