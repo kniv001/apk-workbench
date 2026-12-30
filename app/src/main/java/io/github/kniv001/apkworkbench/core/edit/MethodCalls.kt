@@ -5,7 +5,7 @@ import com.android.tools.smali.dexlib2.iface.instruction.Instruction
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction35c
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction3rc
 import com.android.tools.smali.dexlib2.immutable.reference.ImmutableMethodReference
-import io.github.kniv001.apkworkbench.core.dex.DexDetail
+import io.github.kniv001.apkworkbench.core.dex.DexReader
 import io.github.kniv001.apkworkbench.core.dex.DexMember
 
 internal class Declaration(val owner: String, val classFlags: Int, val member: DexMember) {
@@ -14,27 +14,35 @@ internal class Declaration(val owner: String, val classFlags: Int, val member: D
 }
 
 /** Local and imported declarations are distinct. Only the caller's DEX defines editable targets. */
-internal class Declarations(private val peers: PeerMethods? = null) {
-    private val owners = mutableSetOf<String>()
+internal class Declarations(private val dex: DexReader, private val peers: PeerMethods?) {
+    private val owners = mutableMapOf<String, Boolean>()
     private val byName = mutableMapOf<String, Declaration>()
 
-    fun add(detail: DexDetail) {
-        requireMethod(owners.add(detail.owner.descriptor))
-        for (member in detail.members) {
-            if (!member.method) continue
-            val entry = Declaration(detail.owner.descriptor, detail.access, member)
-            requireMethod(byName.put(entry.symbol, entry) == null)
+    private fun local(symbol: String): Declaration? {
+        val owner = symbol.substringBefore("->")
+        owners.getOrPut(owner) {
+            requireMethod(owners.size < 64)
+            val index = dex.classIndex(owner) ?: return@getOrPut false
+            val detail = dex.detail(index)
+            MethodMeter.current.get()?.decoded += 1
+            requireMethod(detail.owner.descriptor == owner)
+            for (member in detail.members) {
+                if (!member.method) continue
+                val entry = Declaration(owner, detail.access, member)
+                requireMethod(byName.size < 16384 && byName.put(entry.symbol, entry) == null)
+            }
+            true
         }
+        return byName[symbol]
     }
 
-    fun declaration(key: String) = byName[key.removePrefix("dex:")] ?: throw EditFailure(EditIssue.METHOD)
+    fun declaration(key: String) = local(key.removePrefix("dex:")) ?: throw EditFailure(EditIssue.METHOD)
 
     fun call(caller: Declaration, symbol: String, kind: String): MethodShape {
         val owner = symbol.substringBefore("->")
-        val dest = if (owner == caller.owner) byName[symbol] else {
-            val foreign = peers?.find(symbol, owner in owners)
-            byName[symbol] ?: foreign
-        } ?: invalid(CodeFault.CALL)
+        val here = local(symbol)
+        val foreign = if (owner == caller.owner) null else peers?.find(symbol, owners[owner] == true)
+        val dest = here ?: foreign ?: invalid(CodeFault.CALL)
         val flags = dest.member.access
         val sameClass = dest.owner == caller.owner
         val static = flags and 8 != 0

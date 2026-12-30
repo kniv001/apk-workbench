@@ -51,8 +51,34 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 2. 第一行 `.locals N` 声明局部寄存器数，`v0` 起为局部寄存器，`p0` 起为参数。实例方法的 `p0` 保留给自身。使用十进制整数和双引号字符串。支持的指令可在编辑页查看。修改后可从菜单查看差异，直接返回会保留草稿。
 3. 「保存」会预检并提交到工程版本。原始指令、文件和会话引用仍取自导入快照。类页的「草稿箱」可恢复未完成的编辑、撤销、重做或验证候选 APK。旧草稿须先另存到当前版本。编辑器不加载或执行导入代码。
 4. 仅支持限额内、可完整往返验证的短方法，参数和返回类型限 `int`、`String`、`long`、`double`，另允许 `void` 返回。最多 16 个寄存器、32 条可执行指令、64 个可执行代码单元，含分支表和填充共 192 个代码单元。字符串最多 512 个 UTF-16 单元，不支持控制字符、引号或转义。构造器、无方法体、超出支持范围的异常处理和未知指令保持只读。保留签名并移除被改方法的旧调试行号。
-5. 目标 DEX 每份上限 2 MiB、2,048 个类、16,384 个方法 ID 和 32,768 个字符串，另受浏览器解析预算限制。预检和提交都复核来源、父版本、目标原文和寄存器类型，使用 [Google dexlib2](https://github.com/google/smali) 整体重写被选 DEX。浏览未修改的文件仍按窗口读取。
+5. 目标 DEX 每份最多 8 MiB、8,192 个类、32,768 个方法 ID 和 65,535 个字符串，设备预算可能进一步缩小可编辑范围。预检核对来源、父版本、原文和寄存器类型，使用 [Google dexlib2](https://github.com/google/smali) 整体重写被选 DEX。浏览未修改的文件仍按窗口读取。
 6. 验证时重新打开源包与候选。工作台的只读解码器按 [Dalvik 指令格式](https://source.android.com/docs/core/runtime/dalvik-bytecode) 解读选定方法，核对真实寄存器、操作数、常量与返回值类型。将原方法体放回候选的内存视图后，比较两边经 dexlib2 规范化的内容，核对其他方法、控制流及异常处理。再检查候选重序列化一致性，排除隐藏的额外字节。未选条目逐一比较摘要。签名前后重复复读，导出后核对文档摘要和证书。静态验证覆盖这些约束，运行结果仍需对照样本。
+
+### 大型 DEX 的读取与编辑
+
+- 仅浏览时复用工作区的 64 KiB 窗口。打开编辑器需要绑定原包摘要，校验 DEX 的 CRC、Adler-32 和 SHA-1，完整性检查需要一次顺序读取。对超过 512 KiB 的条目，未压缩时直接定位私有快照，压缩时流式解压到临时文件。索引使用 8 个 16 KiB 页，按类型描述符二分查找，用数字索引定位类定义，按需解码目标类与被调用类。临时文件在操作结束时删除。
+- 编辑上限按应用最大堆的 1/24 计算，范围 2 至 8 MiB。还会按类、字段、方法、字符串数量估算内存需求。超过预算时保留浏览能力。大文件的保存和候选验证仍会装入完整 DEX，逐次重写，同一进程只允许一组写回任务运行。中间输出写入限长的私有文件，分别计算规范化摘要。各轮之间按堆占用检查余量，必要时请求回收，内存不足时停止写入。
+- 提交时重新核对原包摘要。仅当草稿、父版本和已提交修改全部一致时，才复用一次成功预检。生成候选及签名导出时仍从归档独立复读。候选可能因新增引用或重排而增大，结果也须满足预算。修改前请预留原包副本、候选和临时 DEX 的存储空间。
+
+#### MuMu 复现
+
+先构建并安装离线调试版及测试包。以下 PowerShell 命令在本地生成带 3,940 个额外类的测试包。样本和计量结果留在本地，常规设备回归使用内置小样本。
+
+```powershell
+python scripts/method_fixture.py --large 3940
+$serial = '127.0.0.1:7555'
+$pkg = 'io.github.kniv001.apkworkbench'
+$transfer = '/data/local/tmp/awb-' + [guid]::NewGuid().ToString('N') + '.apk'
+adb -s $serial push .gradle/large-dex/probe-3940-compressed.apk $transfer
+adb -s $serial shell "cat $transfer | run-as $pkg sh -c 'cat > cache/dex-probe.apk'"
+adb -s $serial shell rm -f $transfer
+adb -s $serial shell am instrument -w -e dexProbe edit -e class "$pkg.LargeDexTest" "$pkg.test/androidx.test.runner.AndroidJUnitRunner"
+adb -s $serial exec-out run-as $pkg cat cache/dex-stats.txt
+```
+
+生成器加 `--stored` 可生成文件名以 `-stored.apk` 结尾的未压缩样本。参数 `dexProbe` 取 `edit` 时测编辑、候选复读和撤销恢复，取 `sign` 时额外用临时工程证书导出自建样本，取 `reject` 时断言超限拒绝（例如 4,250 个额外类）。测量运行在应用进程，使用真实工作区、编辑数据库和导出流程，不含键盘与界面操作耗时。
+
+`archive` 为原包读取字节，`inflated` 为浏览时的顺序解压量，`window` 为窗口加载字节，`dexRead` 为从 ZIP 条目读出的 DEX 字节，`index` 为索引分页访问量，`written` 为各次重写输出字节。不同层的统计会重叠，不能直接相加。堆占用和进程 PSS 以 KiB 记录起始值和每约 15 ms 采样的最大值，可能漏掉短峰值。PSS 包含共享内存的按比例分摊。
 
 ### 双 DEX 运行对照
 
@@ -97,7 +123,7 @@ return v0
 - `packed-switch p0, 0=:zero, 1=:one` 要求键连续。`sparse-switch p0, -3=:low, 99=:high` 允许间隔。每条最多 32 个严格递增的有符号整数键。未命中则顺序执行下一条。表放在指令末尾，写回器负责四字节对齐。复读独立检查表标记、大小、顺序、对齐和相对于分支指令的偏移。带内嵌表的原方法保持只读。
 - `.catch Ljava/lang/ArithmeticException; {:start .. :end} :fail` 覆盖起点至终点前的指令。`.catchall {:start .. :end} :other` 放在该区间末尾。支持常见 Java 异常，详见 [MethodRegions](../app/src/main/java/io/github/kniv001/apkworkbench/core/edit/MethodRegions.kt)。最多 16 个不相交区间，合计 32 条处理规则，每区间最多 8 个带类型的处理器和一个兜底。异常边沿用指令写入前的状态。处理入口可用 `move-exception v2` 接收异常，再用 `throw v2` 重新抛出。普通控制流不能进入处理入口。
 - `long` 和 `double` 占连续两格。宽常量按有符号十进制写入原始位模式。支持宽移动、算术、类型转换和比较。调用写出完整寄存器对，例如 `invoke-static {v0, v1}, Ldev/kniv001/workbench/dispatchprobe/Worker;->scale(J)J`。用 `move-result-wide v0` 接收结果。预检拒绝覆盖半对后继续读取，以及长整数与双精度值混用。
-- 跨 DEX 解析按完整描述符查找唯一实现。检查根目录连续编号的最多 8 个 DEX，各文件受上述编辑限额约束。其它 DEX 最多索引 8,192 个类，按需读取最多 64 个类详情，单次索引及回查累计最多 24 MiB。写回时由调用者的引用表记录目标。复读从候选包重建索引，独立解码 [DEX 异常表](https://source.android.com/docs/core/runtime/dex-format#code-item) 和调用者的实际方法引用，再核对提交计划与未改文件摘要。
+- 跨 DEX 解析按完整描述符查找唯一实现。检查根目录连续编号的最多 8 个 DEX，各文件受上述编辑限额约束。按被调用的类名查询其他 DEX，最多查询 64 个不同类名，累计解码最多 16,384 个成员，单次解析的其他 DEX 读取总量不超过 48 MiB。写回时由调用者的引用表记录目标。复读从候选包重建索引，独立解码 [DEX 异常表](https://source.android.com/docs/core/runtime/dex-format#code-item) 和调用者的实际方法引用，再核对提交计划与未改文件摘要。
 
 运行 `MethodWriteTest#editDispatchAndExport` 可复现重复键拒绝、修复草稿、保存、撤销恢复与签名复读。运行对照用同一证书签名的两份样本。原版返回输入值，修改版输入 `0, 1, 2, -3, 99, 9` 依次得到 `-99, 6000000000, 42, 16, 148, -5`。两版 `score()` 均应为 42。静态校验只覆盖支持的指令与[字节码约束](https://source.android.com/docs/core/runtime/constraints)子集。
 

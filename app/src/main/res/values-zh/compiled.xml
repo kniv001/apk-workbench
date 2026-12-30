@@ -28,7 +28,7 @@
     <string name="method_edit">编辑方法</string>
     <string name="method_original">原始指令</string>
     <string name="method_saved">已保存 · V%1$d</string>
-    <string name="method_unsupported">此方法仅可查看。请核对 DEX 大小（最多 2 MiB）、指令、异常区间、类型及调用目标。</string>
+    <string name="method_unsupported">此方法仅可查看。请核对 DEX 大小与设备内存预算（最多 8 MiB）、指令、异常区间、类型及调用目标。</string>
     <string name="method_syntax">请核对 .locals、指令、寄存器编号、常量范围与返回类型。</string>
     <string name="method_help">v 局部寄存器 · p 参数 · 十进制常量</string>
     <string name="method_operations">支持的指令</string>

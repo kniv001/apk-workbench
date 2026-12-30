@@ -2,11 +2,18 @@ package io.github.kniv001.apkworkbench.core.workspace
 
 /** Per-decoder LRU. A page is always scoped to one entry in one immutable workspace. */
 internal class WindowBytes(
-    private val source: ReadWorkspace,
-    private val entry: Entry,
-    private val cancelled: () -> Boolean,
+    private val length: Long,
+    private val blockSize: Int,
+    private val load: (Int, Int) -> ByteArray,
     private val beforeRead: () -> Unit,
 ) {
+    constructor(source: ReadWorkspace, entry: Entry, cancelled: () -> Boolean, beforeRead: () -> Unit) :
+        this(entry.size, BLOCK_BYTES, { start, count ->
+            val part = source.window(entry.ref, start.toLong(), count, cancelled = cancelled)
+            if (part.total != entry.size) throw WorkspaceException(Problem.CHANGED)
+            part.bytes
+        }, beforeRead)
+
     private val pages = object : LinkedHashMap<Int, ByteArray>(12, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, ByteArray>) = size > 8
     }
@@ -14,15 +21,13 @@ internal class WindowBytes(
     private var cache = byteArrayOf()
 
     operator fun get(at: Int): Int {
-        if (at < 0 || at.toLong() >= entry.size) throw WorkspaceException(Problem.RANGE)
-        val start = at / BLOCK_BYTES * BLOCK_BYTES
+        if (at < 0 || at.toLong() >= length) throw WorkspaceException(Problem.RANGE)
+        val start = at / blockSize * blockSize
         if (start != cacheStart) {
             cache = pages.getOrPut(start) {
                 beforeRead()
-                val part = source.window(entry.ref, start.toLong(), BLOCK_BYTES, cancelled = cancelled)
-                if (part.total != entry.size || part.bytes.size.toLong() != minOf(BLOCK_BYTES.toLong(), entry.size - start))
-                    throw WorkspaceException(Problem.CHANGED)
-                part.bytes
+                val count = minOf(blockSize.toLong(), length - start).toInt()
+                load(start, count).also { if (it.size != count) throw WorkspaceException(Problem.CHANGED) }
             }
             cacheStart = start
         }

@@ -1,5 +1,9 @@
 package io.github.kniv001.apkworkbench.core.edit
 
+import com.android.tools.smali.dexlib2.dexbacked.DexBackedDexFile
+import com.android.tools.smali.dexlib2.immutable.ImmutableClassDef
+import com.android.tools.smali.dexlib2.writer.io.MemoryDataStore
+import com.android.tools.smali.dexlib2.writer.pool.DexPool
 import io.github.kniv001.apkworkbench.core.apk.*
 import io.github.kniv001.apkworkbench.core.project.Project
 import io.github.kniv001.apkworkbench.core.resources.*
@@ -382,6 +386,112 @@ return-wide v0
                 }
                 assertEquals(EditIssue.METHOD, error.issue)
             }
+        }
+    }
+
+    /** Place unrelated, real class definitions and referenced strings in a valid DEX. */
+    private fun largeApk(source: File, stored: Boolean = false, change: String? = null): File {
+        val dest = dir.newFile()
+        ZipFile(source).use { src ->
+            val dex = DexBackedDexFile(null, src.part("classes2.dex", MAX_METHOD_DEX))
+            val pool = DexPool(dex.opcodes)
+            for (item in dex.classes) {
+                if (!item.type.startsWith("Lpadding/")) pool.internClass(item)
+            }
+            repeat(2100) { n ->
+                val label = if (n == 19 && change != null) change else "source"
+                pool.internClass(ImmutableClassDef("Lpadding/C$n;", 1, "Ljava/lang/Object;", emptyList(),
+                    "$n-$label-" + "z".repeat(1024), emptyList(), emptyList(), emptyList()))
+            }
+            val data = MemoryDataStore()
+            pool.writeTo(data)
+            val bytes = data.data
+            assertTrue(bytes.size > 2 * 1024 * 1024)
+            ZipOutputStream(dest.outputStream()).use { out ->
+                for (item in src.entries().asSequence()) {
+                    val target = item.name == "classes2.dex"
+                    val row = ZipEntry(item.name)
+                    if (stored && target) {
+                        row.method = ZipEntry.STORED
+                        row.size = bytes.size.toLong()
+                        row.compressedSize = row.size
+                        row.crc = java.util.zip.CRC32().apply { update(bytes) }.value
+                    }
+                    out.putNextEntry(row)
+                    if (target) out.write(bytes) else src.getInputStream(item).use { it.copyTo(out) }
+                    out.closeEntry()
+                }
+            }
+        }
+        return dest
+    }
+
+    @Test fun lazyLookupAndCandidateVerificationRejectUnselectedChanges() = sample(largeApk(base)) {
+        val meter = MethodMeter()
+        MethodMeter.current.set(meter)
+        try {
+            val leaf = inspect()
+            assertEquals(before, leaf.text)
+            assertEquals(1, meter.decoded)
+            assertTrue(meter.pages in 1 until meter.input / 2)
+            val draft = checkpoint(leaf, after).drafts.single()
+            val review = preflight(draft)
+            val read = meter.input
+            val written = meter.written
+            commit(review)
+            assertEquals(read, meter.input)
+            assertEquals(written, meter.written)
+            val good = output()
+            assertTrue(meter.written > written)
+            val different = largeApk(good, change = "unplanned")
+            failure(EditIssue.CANDIDATE) { verifyCandidate(original, different, load().compiled) }
+            val wrong = dir.newFile()
+            buildCandidate(original, wrong, listOf(draft.copy(text = after.replace(", 3", ", 4"))))
+            failure(EditIssue.CANDIDATE) { verifyCandidate(original, wrong, load().compiled) }
+            assertTrue(dir.root.listFiles()!!.none { it.name.startsWith("dex-") })
+        } finally {
+            MethodMeter.current.remove()
+        }
+    }
+
+    @Test fun largeStoredDexAndCrossDexCallsUseFreshResolversOnReopen() = sample(largeApk(dispatch, stored = true)) {
+        val draft = stage(route, routing)
+        commit(preflight(draft))
+        ZipFile(output()).use { zip ->
+            assertEquals(ZipEntry.STORED, zip.getEntry("classes2.dex").method)
+            val actual = zip.inspectDex(path) {
+                it.readEditable(setOf(route), true, PeerMethods(zip, path)).getValue(route).text
+            }
+            assertTrue(actual.contains("$worker->scale(J)J"))
+            assertTrue(actual.contains("$worker->scale(D)D"))
+        }
+    }
+
+    @Test fun invalidLargeInputReleasesScratchAndAnOverLimitWriteCannotExtendTheFile() {
+        ZipFile(largeApk(base)).use { zip ->
+            failure(EditIssue.METHOD) { zip.inspectDex(path) { throw EditFailure(EditIssue.METHOD) } }
+        }
+        assertTrue(dir.root.listFiles()!!.none { it.name.startsWith("dex-read-") })
+        val file = dir.newFile()
+        val store = LimitedDexStore(file)
+        try {
+            failure(EditIssue.METHOD) { store.outputAt(MAX_METHOD_DEX - 1).write(byteArrayOf(1, 2)) }
+            failure(EditIssue.METHOD) { store.outputAt(MAX_METHOD_DEX).write(1) }
+            assertEquals(0L, file.length())
+        } finally { store.close() }
+    }
+
+    @Test fun heapAndDefinitionBudgetsAreIndependentAndBounded() {
+        val mib = 1024L * 1024
+        assertEquals(2 * mib, MethodBudget.maxBytes(48 * mib))
+        assertEquals(4 * mib, MethodBudget.maxBytes(96 * mib))
+        assertEquals(8 * mib, MethodBudget.maxBytes(192 * mib))
+        assertEquals(8 * mib, MethodBudget.maxBytes(512 * mib))
+        val header = io.github.kniv001.apkworkbench.core.dex.DexHeader("039", 16384, 4096, 100, 512, 2048)
+        MethodBudget.check(header, MAX_METHOD_DEX, 192 * mib)
+        failure(EditIssue.METHOD) { MethodBudget.check(header, MAX_METHOD_DEX + 1, 512 * mib) }
+        failure(EditIssue.METHOD) {
+            MethodBudget.check(header.copy(fields = 65535, methods = 32768), MAX_METHOD_DEX, 192 * mib)
         }
     }
 

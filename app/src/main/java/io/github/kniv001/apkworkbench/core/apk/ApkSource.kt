@@ -158,11 +158,13 @@ internal class ApkSource private constructor(
         open().use { handle ->
             val input = reader(handle)
             var at = 0L
+            val buffer = ByteArray(65536)
             while (at < directory.length) {
-                val bytes = input.read(at, minOf(65536L, directory.length - at).toInt(), cancelled)
-                hash.update(bytes)
-                output?.write(bytes)
-                at += bytes.size
+                val count = minOf(buffer.size.toLong(), directory.length - at).toInt()
+                input.readInto(at, buffer, count, cancelled)
+                hash.update(buffer, 0, count)
+                output?.write(buffer, 0, count)
+                at += count
             }
         }
         checkAccess()

@@ -1,5 +1,6 @@
 """Create a developer-owned runnable multi-DEX APK. No runtime permissions or signing material."""
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -16,11 +17,20 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--flow", action="store_true", help="Build the branch and invoke sample")
     mode.add_argument("--dispatch", action="store_true", help="Build the three-DEX switch and catch sample")
+    mode.add_argument("--large", type=int, metavar="CLASSES", help="Add 1..5000 payload classes to classes2.dex")
+    parser.add_argument("--stored", action="store_true", help="Store the generated DEX without compression")
     args = parser.parse_args()
+    if args.large is not None and not 1 <= args.large <= 5000:
+        parser.error("--large expects 1..5000")
+    if args.stored and not args.large:
+        parser.error("--stored requires --large")
     flow = args.flow
-    prefix = "dispatch" if args.dispatch else "flow" if flow else "method"
+    prefix = "large" if args.large else "dispatch" if args.dispatch else "flow" if flow else "method"
     package = f"dev.kniv001.workbench.{prefix}probe"
     target = ASSETS / f"{prefix}-probe.apk"
+    if args.large:
+        suffix = "stored" if args.stored else "compressed"
+        target = ROOT / ".gradle" / "large-dex" / f"probe-{args.large}-{suffix}.apk"
     sdk = Path(os.environ["ANDROID_HOME"])
     tools = sdk / "build-tools/36.0.0"
     android = sdk / "platforms/android-36/android.jar"
@@ -106,12 +116,26 @@ public class Calculator {
     public static native int external();
 }""", encoding="utf-8")
         run("javac", "--release", "11", "-classpath", android, "-d", ".", *(cls + ".java" for cls in classes))
+        if args.large:
+            # Real, distinct classes and referenced constants. No trailing padding or fake DEX headers.
+            with (work / "Payload.java").open("w", encoding="utf-8") as payload:
+                print(f"package {package};", file=payload)
+                for i in range(args.large):
+                    value = hashlib.shake_256(str(i).encode("ascii")).hexdigest(960)
+                    print(f'class Payload{i:04d} {{ static String text() {{ return "{value}"; }} }}', file=payload)
+            run("javac", "--release", "11", "-g:none", "-d", ".", "Payload.java")
+            with zipfile.ZipFile(work / "secondary.jar", "w") as jar:
+                folder = work / package.replace(".", "/")
+                for item in sorted(folder.glob("*.class")):
+                    if item.name != "Main.class":
+                        jar.write(item, item.relative_to(work))
         with zipfile.ZipFile(work / "sample.apk", "a") as archive:
             for number, cls in enumerate(classes, 1):
                 dex = "classes.dex" if number == 1 else f"classes{number}.dex"
                 run("java", "-cp", tools / "lib/d8.jar", "com.android.tools.r8.D8", "--min-api", "26",
-                    "--lib", android, package.replace(".", "/") + "/" + cls + ".class")
-                archive.write(work / "classes.dex", dex, compress_type=zipfile.ZIP_DEFLATED)
+                    "--lib", android, "secondary.jar" if args.large and number == 2 else
+                    package.replace(".", "/") + "/" + cls + ".class")
+                archive.write(work / "classes.dex", dex, compress_type=zipfile.ZIP_STORED if args.stored else zipfile.ZIP_DEFLATED)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(work / "sample.apk", target)
         print(target)

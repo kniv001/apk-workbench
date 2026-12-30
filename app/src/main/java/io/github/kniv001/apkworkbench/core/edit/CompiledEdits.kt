@@ -94,6 +94,11 @@ internal class ResourceSet(private val archive: ZipFile, private val changes: Li
 }
 
 internal class CompiledEdits(private val ws: ReadWorkspace) {
+    // Cache a single successful dry run, never a DEX. Source SHA, parent, draft and overlay
+    // must all match after reopening the source. Candidate verification never consumes this cache.
+    private data class DryRun(val draft: Draft, val overlay: List<Draft>)
+    @Volatile private var lastCheck: DryRun? = null
+
     private fun <T> source(block: (File, String) -> T): T {
         ws.verifySnapshot()
         val mounted = ws.indexedSource as? ApkSource ?: throw EditFailure(EditIssue.RESOURCE)
@@ -110,23 +115,40 @@ internal class CompiledEdits(private val ws: ReadWorkspace) {
         checkEdit(apk.fingerprint(cancelled = cancelled) == expected, EditIssue.SOURCE)
     }
 
-    fun inspect(book: EditBook, path: String, key: String) = source { original, sha ->
-        checkEdit(book.compiled.all { it.origin == sha }, EditIssue.SOURCE)
-        ZipFile(original).use {
-            if (key.startsWith("dex:")) it.methodField(book, path, key, sha)
-            else ResourceSet(it, book.compiled).field(book, path, key, sha)
+    fun inspect(book: EditBook, path: String, key: String): FieldInfo {
+        val method = key.startsWith("dex:")
+        if (method) {
+            val entry = ws.snapshot.entries.singleOrNull { it.ref.path == path }
+            requireMethod(isMethodDex(path) && (entry?.size ?: 0L) in 112L..MethodBudget.maxBytes())
+        }
+        return source { original, sha ->
+            checkEdit(book.compiled.all { it.origin == sha }, EditIssue.SOURCE)
+            ZipFile(original).use {
+                if (method) it.methodField(book, path, key, sha)
+                else ResourceSet(it, book.compiled).field(book, path, key, sha)
+            }
         }
     }
 
-    fun validate(book: EditBook, draft: Draft) = source { original, sha ->
+    fun validate(book: EditBook, draft: Draft) {
+        val request = if (draft.isMethod) DryRun(draft, book.compiled) else null
+        val cached = lastCheck
+        lastCheck = null
+        if (request != null && cached == request) {
+            checkSource(draft.origin)
+            return
+        }
+        validateFresh(book, draft)
+        lastCheck = request
+    }
+
+    private fun validateFresh(book: EditBook, draft: Draft) = source { original, sha ->
         checkEdit(draft.origin == sha && book.compiled.all { it.origin == sha }, EditIssue.SOURCE)
         checkEdit(draft.text != draft.before, EditIssue.UNCHANGED)
         ZipFile(original).use { archive ->
             val pending = book.compiled.filterNot { it.path == draft.path && it.field == draft.field } + draft
             if (draft.isMethod) {
-                val old = archive.methodField(book, draft.path, draft.field, sha)
-                checkEdit(old.draft.before == draft.before)
-                archive.validateMethod(draft, pending)
+                archive.validateMethod(draft, pending, book.latest(draft.path, draft.field)?.text)
                 return@use
             }
             val existing = ResourceSet(archive, book.compiled)

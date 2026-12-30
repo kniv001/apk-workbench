@@ -28,10 +28,19 @@ internal data class DexCatch(val start: Int, val end: Int, val type: String?, va
 internal data class DexBody(val registers: Int, val inputs: Int, val outputs: Int, val units: Int, val words: List<Int>, val tries: Int, val debugOffset: Int)
 
 /** One short-lived decoder per request. No class loading, materialized bytecode graph or unbounded seeks. */
-internal class DexReader(
-    private val source: ReadWorkspace, private val entry: Entry, private val cancelled: () -> Boolean = { false },
+internal class DexReader private constructor(
+    size: Long, private val cancelled: () -> Boolean, private val verifySource: () -> Unit,
+    window: (() -> Unit) -> WindowBytes,
 ) {
-    private val bytes = WindowBytes(source, entry, cancelled) {
+    constructor(source: ReadWorkspace, entry: Entry, cancelled: () -> Boolean = { false }) :
+        this(entry.size, cancelled, { source.verifySnapshot(cancelled) },
+            { before -> WindowBytes(source, entry, cancelled, before) })
+
+    /** Immutable transaction input. The caller owns the random-access handle. */
+    constructor(size: Int, read: (Int, Int) -> ByteArray) :
+        this(size.toLong(), { false }, {}, { before -> WindowBytes(size.toLong(), 16384, read, before) })
+
+    private val bytes = window {
         tick()
         dexCheck(++reads <= 256, DexProblem.LIMIT)
     }
@@ -81,8 +90,8 @@ internal class DexReader(
     }
 
     init {
-        dexCheck(entry.size <= 128L * 1024 * 1024, DexProblem.LIMIT)
-        length = entry.size.toInt()
+        dexCheck(size <= 128L * 1024 * 1024, DexProblem.LIMIT)
+        length = size.toInt()
         dexCheck(length >= 112 && dexMagic(ByteArray(8) { byte(it).toByte() }))
         val version = (4..6).map { byte(it).toChar() }.joinToString("")
         dexCheck(version in setOf("035", "037", "038", "039", "040"), DexProblem.VERSION)
@@ -205,6 +214,32 @@ internal class DexReader(
     }
 
     fun owner(index: Int) = DexClass(index, type(uint(classes.row(index)), objectOnly = true))
+
+    // class_defs follow dependency order. Only type_ids can be searched by descriptor.
+    // Allocate numeric offsets only when an exact lookup needs the class definitions.
+    private fun indexClasses(): IntArray {
+        val slots = IntArray(types.count) { -1 }
+        for (i in 0 until classes.count) {
+            val id = uint(classes.row(i))
+            dexCheck(id in slots.indices && slots[id] == -1)
+            slots[id] = i
+        }
+        return slots
+    }
+    private val definitions by lazy(LazyThreadSafetyMode.NONE) { indexClasses() }
+
+    fun classIndex(descriptor: String): Int? {
+        fun at(i: Int) = name(uint(types.row(i)))
+        var lo = 0
+        var hi = types.count
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (at(mid) < descriptor) lo = mid + 1 else hi = mid
+        }
+        if (lo == types.count || at(lo) != descriptor) return null
+        dexCheck(lo + 1 == types.count || at(lo + 1) != descriptor)
+        return definitions[lo].takeIf { it >= 0 }
+    }
 
     private fun prototype(index: Int): String {
         val at = prototypes.row(index)
@@ -334,5 +369,5 @@ internal class DexReader(
             List(minOf(units, maxWords)) { short(at + 16 + it * 2) }, short(at + 6), uint(at + 8))
     }
 
-    fun verify() = source.verifySnapshot(cancelled)
+    fun verify() = verifySource()
 }

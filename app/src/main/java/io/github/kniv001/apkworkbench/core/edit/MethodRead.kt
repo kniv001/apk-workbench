@@ -1,12 +1,10 @@
 package io.github.kniv001.apkworkbench.core.edit
 
 import io.github.kniv001.apkworkbench.core.dex.*
-import io.github.kniv001.apkworkbench.core.project.Project
-import io.github.kniv001.apkworkbench.core.workspace.*
 import java.security.MessageDigest
 import java.util.zip.Adler32
 
-internal const val MAX_METHOD_DEX = 2 * 1024 * 1024
+internal const val MAX_METHOD_DEX = 8 * 1024 * 1024
 internal fun isMethodDex(path: String) = Regex("""apk/classes(?:[2-9]|[1-9]\d+)?\.dex""").matches(path)
 internal fun methodKey(owner: String, signature: String) = "dex:$owner->$signature"
 internal val Draft.isMethod get() = field.startsWith("dex:")
@@ -226,43 +224,47 @@ internal fun <T> withMethodDex(data: ByteArray, read: (DexReader) -> T): T {
     requireMethod((0..3).all { data[8 + it] == (adler ushr (8 * it)).toByte() })
     val signature = MessageDigest.getInstance("SHA-1").apply { update(data, 32, data.size - 32) }.digest()
     requireMethod(signature.contentEquals(data.copyOfRange(12, 32)))
-    val project = Project("review", "dex:review")
-    val src = MemorySource(project.sourceKey, mapOf("classes.dex" to data))
-    return ReadWorkspace.open(project, src, Limits(maxReadBytes = 65536)).use { ws ->
-        val dex = DexReader(ws, ws.snapshot.entries.single())
-        val header = dex.header
-        dex.checkMap()
-        requireMethod(header.methods <= 16384 && header.classes <= 2048 && header.strings <= 32768)
-        read(dex)
+    val dex = DexReader(data.size) { start, count ->
+        MethodMeter.current.get()?.pages += count
+        data.copyOfRange(start, start + count)
     }
+    dex.checkEditingBudget(data.size)
+    return read(dex)
+}
+
+internal fun DexReader.checkEditingBudget(size: Int) {
+    checkMap()
+    MethodBudget.check(header, size)
+    requireMethod(header.methods <= 32768 && header.classes <= 8192 && header.strings <= 65535)
 }
 
 internal fun readMethods(
     data: ByteArray, keys: Set<String>, rewritten: Boolean = false, peers: PeerMethods? = null,
 ): Map<String, EditableMethod> = try {
-    requireMethod(keys.isNotEmpty() && keys.all { it.startsWith("dex:") && it.length <= 2048 })
-    withMethodDex(data) { dex ->
-        val result = mutableMapOf<String, EditableMethod>()
-        val declarations = Declarations(peers)
-        for (i in 0 until dex.header.classes) declarations.add(dex.detail(i))
-        for (key in keys) {
-            val target = declarations.declaration(key)
-            val member = target.member
-            requireMethod(member.codeOffset > 0)
-            val shape = target.shape
-            val body = dex.body(member, METHOD_WORD_LIMIT)
-            requireMethod(body.inputs == shape.words.size && body.registers <= 16 &&
-                body.units in 1..METHOD_WORD_LIMIT && body.outputs <= 16)
-            val text = dex.disassemble(body, dex.catches(member, body))
-            val parsed = try { target.assemble(text, declarations) } catch (_: EditFailure) {
-                throw EditFailure(EditIssue.METHOD)
-            }
-            requireMethod(parsed.text == text && body.outputs >= parsed.outs)
-            if (rewritten) requireMethod(body.debugOffset == 0 && body.outputs == parsed.outs)
-            result[key] = EditableMethod(target, declarations, text)
-        }
-        result
-    }
+    withMethodDex(data) { it.readEditable(keys, rewritten, peers) }
 } catch (_: DexFailure) {
     throw EditFailure(EditIssue.METHOD)
+}
+
+internal fun DexReader.readEditable(
+    keys: Set<String>, rewritten: Boolean = false, peers: PeerMethods? = null,
+): Map<String, EditableMethod> {
+    requireMethod(keys.isNotEmpty() && keys.all { it.startsWith("dex:") && it.length <= 2048 })
+    val declarations = Declarations(this, peers)
+    return keys.associateWith { key ->
+        val target = declarations.declaration(key)
+        val member = target.member
+        requireMethod(member.codeOffset > 0)
+        val shape = target.shape
+        val body = body(member, METHOD_WORD_LIMIT)
+        requireMethod(body.inputs == shape.words.size && body.registers <= 16 &&
+            body.units in 1..METHOD_WORD_LIMIT && body.outputs <= 16)
+        val text = disassemble(body, catches(member, body))
+        val parsed = try { target.assemble(text, declarations) } catch (_: EditFailure) {
+            throw EditFailure(EditIssue.METHOD)
+        }
+        requireMethod(parsed.text == text && body.outputs >= parsed.outs)
+        if (rewritten) requireMethod(body.debugOffset == 0 && body.outputs == parsed.outs)
+        EditableMethod(target, declarations, text)
+    }
 }

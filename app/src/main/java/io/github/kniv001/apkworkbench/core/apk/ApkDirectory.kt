@@ -38,7 +38,11 @@ internal class ArchiveReader(
 
     fun read(offset: Long, count: Int, cancelled: () -> Boolean): ByteArray {
         checkApk(offset >= 0 && count >= 0 && offset <= length - count)
-        val data = ByteArray(count)
+        return ByteArray(count).also { readInto(offset, it, count, cancelled) }
+    }
+
+    fun readInto(offset: Long, data: ByteArray, count: Int, cancelled: () -> Boolean) {
+        checkApk(count in 0..data.size && offset >= 0 && offset <= length - count)
         var pos = 0
         while (pos < count) {
             stopIf(cancelled)
@@ -47,7 +51,6 @@ internal class ArchiveReader(
             record(n)
             pos += n
         }
-        return data
     }
 }
 
