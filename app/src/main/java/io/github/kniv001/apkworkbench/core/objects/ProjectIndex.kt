@@ -2,6 +2,7 @@ package io.github.kniv001.apkworkbench.core.objects
 
 import io.github.kniv001.apkworkbench.core.workspace.*
 import java.security.MessageDigest
+import io.github.kniv001.apkworkbench.core.edit.editScope
 import io.github.kniv001.apkworkbench.core.dex.dexPath
 import io.github.kniv001.apkworkbench.core.dex.DexAddress
 import io.github.kniv001.apkworkbench.core.dex.DexMemberId
@@ -42,8 +43,10 @@ internal data class IndexRef(
     val dexClass: Int? = null, // Positions within the cited file, never a new grant.
     val dexMethod: Int? = null, val soSymbol: String? = null,
     val dexMember: DexMemberId? = null, val dexSite: DexSite? = null,
+    val address: String? = null,
 ) {
     val key get() = when {
+        address != null -> "object:${address.length}:$address:$path"
         dexSite != null -> "site:$dexClass:${dexMember?.index}:${dexSite.pc}:${dexSite.kind}:$path"
         dexMember != null -> "${dexMember.table}:$dexClass:${dexMember.index}:$path"
         dexMethod != null -> "jni:$dexClass:$dexMethod:$path"
@@ -57,7 +60,11 @@ internal data class IndexRef(
 internal const val MAX_LINKS = 8
 
 /** One immutable snapshot, shared by structure, file navigation and scoped model queries. */
-internal class ProjectIndex(private val snapshot: Snapshot, val scope: List<IndexRef> = emptyList()) {
+internal class ProjectIndex(
+    private val snapshot: Snapshot, val scope: List<IndexRef> = emptyList(),
+    val overlay: ProjectOverlay = ProjectOverlay.original(snapshot.id),
+) {
+    val turnRevision = snapshot.id.revision + with(overlay.head) { if (epoch == 0L) "" else "@$version.$epoch" }
     private val id = snapshot.id
     private val binding = MessageDigest.getInstance("SHA-256").digest(id.sourceKey.toByteArray())
         .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
@@ -92,7 +99,9 @@ internal class ProjectIndex(private val snapshot: Snapshot, val scope: List<Inde
         cited += file(entry.ref.path).copy(dexClass = owner)
     }
     fun accepts(ref: IndexRef): Boolean = ref.project == id.projectId && ref.source == binding &&
-        ref.revision == id.revision && ref.area in grouped &&
+        ref.revision == (if (ref.address == null) id.revision else turnRevision) && ref.area in grouped &&
+        (ref.address == null || ref.path != null && ref.dexClass == null && ref.soSymbol == null &&
+            ObjectName.parse(ref.address)?.toString() == ref.address) &&
         (ref.path == null || (ref.path in byPath && Area.of(ref.path) == ref.area)) &&
         (ref.dexClass == null || (ref.dexClass in 0..65535 && ref.path != null && dexPath(ref.path))) &&
         (ref.dexMethod == null || (ref.dexClass != null && ref.dexMethod in 0..65535)) &&
@@ -122,6 +131,7 @@ internal class ProjectIndex(private val snapshot: Snapshot, val scope: List<Inde
     }
 
     init {
+        require(overlay.scope == id.editScope())
         require(scope.size <= MAX_LINKS && scope.all(::accepts))
     }
 
@@ -129,6 +139,13 @@ internal class ProjectIndex(private val snapshot: Snapshot, val scope: List<Inde
         val wanted = scope.flatMap(::related).toSet()
         snapshot.entries.filter { it in wanted }
     }
+    val visiblePaths by lazy { visible.mapTo(hashSetOf()) { it.ref.path } }
+    fun objectRef(obj: ProjectObject): IndexRef {
+        require(obj.key.scope == overlay.scope && obj.head == overlay.head && obj.key.path in visiblePaths)
+        return file(obj.key.path).copy(revision = turnRevision, address = obj.address)
+    }
+    fun citeObject(obj: ProjectObject) { cited += objectRef(obj) }
+
     internal val directories: List<String> by lazy {
         if (scope.isEmpty()) snapshot.directories else {
             val parents = mutableSetOf<String>()

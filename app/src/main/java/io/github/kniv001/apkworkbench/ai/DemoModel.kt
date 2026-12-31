@@ -18,7 +18,8 @@ internal class DemoModel(private val chinese: Boolean) : ReplyModel {
 
     override fun inWorkspace(prompt: String, index: ProjectIndex,
         source: io.github.kniv001.apkworkbench.core.workspace.ReadWorkspace, cancelled: () -> Boolean): Flow<String> {
-        val result = jniAnswer(prompt, index, source, chinese, cancelled)
+        val result = graphAnswer(prompt, index, source, chinese, cancelled)
+            ?: jniAnswer(prompt, index, source, chinese, cancelled)
             ?: dexAnswer(prompt, index, source, chinese, cancelled)
             ?: soAnswer(prompt, index, source, chinese, cancelled)
         return if (result == null) stream(prompt, index) else kotlinx.coroutines.flow.flowOf(result)

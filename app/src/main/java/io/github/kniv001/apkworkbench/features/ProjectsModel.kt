@@ -52,6 +52,7 @@ private fun Problem.entryOnly() = this in setOf(
 internal class ProjectsModel(application: Application) : AndroidViewModel(application) {
     private val store = ProjectStore(application)
     private val edits = EditDatabase(application)
+    val overlays = edits.changes
     private val sections = SmaliStore(application)
     val smali = SmaliTasks(sections, viewModelScope)
     private val writes = Mutex()
@@ -60,6 +61,7 @@ internal class ProjectsModel(application: Application) : AndroidViewModel(applic
         SessionDatabase(application),
         DemoModel(application.resources.configuration.locales[0].language == "zh"),
         if (BuildConfig.BUILD_TYPE == "plan") GoProvider(GoKeyStore(application)) else null,
+        edits::overlay,
     )
     private val current = MutableStateFlow(WorkbenchState())
     val state = current.asStateFlow()
@@ -82,7 +84,7 @@ internal class ProjectsModel(application: Application) : AndroidViewModel(applic
             val initial = first?.let { page ->
                 FileOpening.defaultViewer(page)?.let { FileView(workspace.snapshot.entries.first(), it, inDetail = false) }
             }
-            old.copy(recent = store.recent(), workspace = workspace, index = ProjectIndex(workspace.snapshot),
+            old.copy(recent = store.recent(), workspace = workspace, index = ProjectIndex(workspace.snapshot, overlay = edits.overlay(workspace.snapshot.id)),
                 view = initial, request = null)
         }
     }

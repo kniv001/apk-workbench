@@ -86,7 +86,7 @@ internal fun ChatScreen(
                                 chat.send(book.selected, it, remote, grant)
                             }
                         } else {
-                            Timeline(book, workspace.snapshot.id.revision, index, onLocate) { chat.older(book.selected) }
+                            Timeline(book, index.turnRevision, index, onLocate) { chat.older(book.selected) }
                         }
                     }
                 }

@@ -1,0 +1,31 @@
+<resources>
+    <string name="graph_title">Graph</string>
+    <string name="graph_search">Find an object, address or file</string>
+    <string name="graph_changes">Changes</string>
+    <string name="graph_empty">No objects in this view</string>
+    <string name="graph_missing">Object unavailable in this version</string>
+    <string name="graph_error">Could not verify this view. Reopen the project.</string>
+    <string name="graph_partial">Partial index</string>
+    <string name="graph_note">Static evidence only</string>
+    <string name="graph_out">Outgoing</string>
+    <string name="graph_in">Incoming</string>
+    <string name="graph_impact">Impact</string>
+    <string name="graph_unknown">Unresolved</string>
+    <string name="graph_multiple">Ambiguous</string>
+    <string name="graph_origin">Open source</string>
+    <string name="graph_original">Original</string>
+    <string name="graph_component">Launch</string>
+    <string name="graph_attribute">Attribute</string>
+    <string name="graph_contains">Contains</string>
+    <string name="graph_alias">Alias</string>
+    <string name="graph_file">File</string>
+    <string name="graph_needed">Library</string>
+    <string name="graph_call">Call</string>
+    <string name="graph_read">Read</string>
+    <string name="graph_write">Write</string>
+    <string name="graph_parent">Back to graph</string>
+    <string name="graph_from">Source · %1$s</string>
+    <string name="graph_help">Includes transitive references and owners</string>
+    <string name="graph_more">Show dependencies with “dependencies” or find changes with “overlay”.</string>
+    <string name="graph_load">Load dependencies for this file</string>
+</resources>

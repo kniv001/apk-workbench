@@ -36,6 +36,7 @@ internal class ChatController(
     private val store: SessionStore,
     private val model: ReplyModel,
     val provider: GoProvider? = null,
+    private val overlay: (io.github.kniv001.apkworkbench.core.workspace.SnapshotId) -> ProjectOverlay = { ProjectOverlay.original(it) },
 ) : AutoCloseable {
     private val lane = Dispatchers.IO.limitedParallelism(1)
     private val scope = CoroutineScope(SupervisorJob() + lane)
@@ -129,7 +130,7 @@ internal class ChatController(
         val snapshot = workspace?.snapshot ?: return@post
         if (session != view.selected) return@post
         val refs = if (remove) view.references - ref else {
-            if (view.references.size >= MAX_LINKS || !ProjectIndex(snapshot).accepts(ref)) return@post
+            if (view.references.size >= MAX_LINKS || !ProjectIndex(snapshot, overlay = overlay(snapshot.id)).accepts(ref)) return@post
             (view.references + ref).distinct()
         }
         store.saveReferences(session, refs)
@@ -155,18 +156,20 @@ internal class ChatController(
         ) return@post
         val options = provider?.options?.value
         if (go != options?.choices?.get(view.project) || grant != options?.grants?.get(view.project)) return@post
-        if (view.references.isNotEmpty()) {
-            if (go != null && grant == null) return@post
-            if (!view.references.all(ProjectIndex(source.snapshot)::accepts)) return@post
+        val layer = overlay(source.snapshot.id)
+        if (view.references.isNotEmpty() && go != null && grant == null) return@post
+        val index = try {
+            ProjectIndex(source.snapshot, view.references, layer)
+        } catch (_: IllegalArgumentException) {
+            return@post // The selected object belongs to an older head. Keep the draft.
         }
-        val turn = Turn(prompt, source.snapshot.id.revision, goModel = go?.name, references = view.references,
+        val turn = Turn(prompt, index.turnRevision, goModel = go?.name, references = view.references,
             contextId = grant?.id)
         store.begin(session, turn)
         // Read and collect on one IO coroutine. A truncated stream must not drop
         // already parsed text from an asynchronous producer buffer.
         val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             try {
-                val index = ProjectIndex(source.snapshot, turn.references)
                 val context = grant?.let {
                     val key = source.project.sourceKey
                     val kind = when {
@@ -191,6 +194,7 @@ internal class ChatController(
                     }
                 }
                 if (go == null || context != null) source.verifySnapshot { !isActive }
+                if (go == null || context != null) layer.verify()
                 ensureActive()
                 post {
                     val live = streams[session]

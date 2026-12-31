@@ -67,7 +67,7 @@ private fun FileOrigins(files: List<Entry>, titleId: Int, tag: String, open: (En
 internal fun StructureScreen(
     index: ProjectIndex, reveal: String?, onRevealed: () -> Unit, onBack: () -> Unit,
     onFiles: (Area?, Entry?) -> Unit, canCite: (IndexRef) -> Boolean, onReference: (IndexRef) -> Unit,
-    jni: JniNavigation? = null,
+    jni: JniNavigation? = null, onGraph: (() -> Unit)? = null,
 ) {
     BackHandler(onBack = onBack)
     val colors = MaterialTheme.colorScheme
@@ -107,6 +107,9 @@ internal fun StructureScreen(
             }
             Text(stringResource(R.string.structure), Modifier.weight(1f).padding(start = 6.dp),
                 style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            if (onGraph != null) TextButton(onClick = onGraph, modifier = Modifier.testTag("graphOpen")) {
+                Text(stringResource(R.string.graph_title))
+            }
             TextButton(onClick = { onFiles(null, null) }, modifier = Modifier.testTag("browseFiles")) {
                 Icon(painterResource(R.drawable.ic_folder), null, Modifier.size(19.dp))
                 Spacer(Modifier.width(6.dp))
@@ -227,7 +230,7 @@ internal fun ReferenceStrip(
                         Icon(painterResource(if (ref.path == null) R.drawable.ic_layers else R.drawable.ic_file),
                             null, Modifier.size(15.dp), colors.onSurfaceVariant)
                         Spacer(Modifier.width(6.dp))
-                        Text(ref.soSymbol?.let { "SO · " + it.removePrefix("Java_") }
+                        Text(ref.address?.substringAfterLast('/') ?: ref.soSymbol?.let { "SO · " + it.removePrefix("Java_") }
                             ?: ref.dexSite?.let {
                                 stringResource(it.kind.label()) + " " + it.offset + " · #" + ref.dexMember?.index +
                                     " · " + ref.path?.substringAfterLast('/')

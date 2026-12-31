@@ -1,0 +1,31 @@
+<resources>
+    <string name="graph_title">依赖图</string>
+    <string name="graph_search">搜索对象、地址或文件</string>
+    <string name="graph_changes">仅变更</string>
+    <string name="graph_empty">当前范围没有匹配对象</string>
+    <string name="graph_missing">此版本无法定位该对象</string>
+    <string name="graph_error">无法核对当前版本，请重新打开工程</string>
+    <string name="graph_partial">部分解析</string>
+    <string name="graph_note">仅静态证据</string>
+    <string name="graph_out">依赖</string>
+    <string name="graph_in">被引用</string>
+    <string name="graph_impact">影响范围</string>
+    <string name="graph_unknown">未解析</string>
+    <string name="graph_multiple">有歧义</string>
+    <string name="graph_origin">查看来源</string>
+    <string name="graph_original">原件</string>
+    <string name="graph_component">启动类</string>
+    <string name="graph_attribute">属性</string>
+    <string name="graph_contains">包含</string>
+    <string name="graph_alias">别名</string>
+    <string name="graph_file">文件</string>
+    <string name="graph_needed">动态库</string>
+    <string name="graph_call">调用</string>
+    <string name="graph_read">读取</string>
+    <string name="graph_write">写入</string>
+    <string name="graph_parent">返回依赖图</string>
+    <string name="graph_from">来源 · %1$s</string>
+    <string name="graph_help">含直接、间接引用与所属文件</string>
+    <string name="graph_more">会话中可用“依赖图”或“变更层”查询。</string>
+    <string name="graph_load">加载此文件的依赖</string>
+</resources>

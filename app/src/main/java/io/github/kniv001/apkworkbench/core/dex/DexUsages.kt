@@ -42,8 +42,18 @@ internal fun usageKind(opcode: Int) = when (opcode) {
 internal fun DexBody.uses(
     version: String, target: DexMemberId, from: Int, limit: Int, cancelled: () -> Boolean,
 ): List<Pair<DexSite, String>> {
-    val ops = opcodeTable(version)
     val result = mutableListOf<Pair<DexSite, String>>()
+    walkUses(version, cancelled, target) { site, _, opcode ->
+        if (site.pc >= from && result.size < limit) result += site to opcode
+    }
+    return result
+}
+
+internal fun DexBody.walkUses(
+    version: String, cancelled: () -> Boolean, target: DexMemberId? = null,
+    use: (DexSite, DexMemberId, String) -> Unit,
+) {
+    val ops = opcodeTable(version)
     val payloads = mutableMapOf<Int, Int>()
     val expected = mutableMapOf<Int, Int>()
     var pc = 0
@@ -69,14 +79,13 @@ internal fun DexBody.uses(
             dexCheck(expected.put(dest.toInt(), tag) == null)
         }
         val kind = usageKind(id)
-        if (kind != null && (kind == UsageKind.CALL) == target.method && words[pc + 1] == target.index &&
-            pc >= from && result.size < limit) {
-            result += DexSite(pc, kind) to Mnemonics.of(op)
+        if (kind != null && (target == null ||
+                (kind == UsageKind.CALL) == target.method && words[pc + 1] == target.index)) {
+            use(DexSite(pc, kind), DexMemberId(kind == UsageKind.CALL, words[pc + 1]), Mnemonics.of(op))
         }
         pc += width
     }
     dexCheck(pc == units && payloads == expected)
-    return result
 }
 
 /** Search is scoped to a verified declaration and one immutable workspace. No app-wide index. */

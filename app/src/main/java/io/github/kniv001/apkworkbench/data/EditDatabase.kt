@@ -7,6 +7,10 @@ import androidx.core.database.sqlite.transaction
 import io.github.kniv001.apkworkbench.core.edit.*
 import org.json.JSONArray
 import java.security.MessageDigest
+import io.github.kniv001.apkworkbench.core.workspace.SnapshotId
+import io.github.kniv001.apkworkbench.core.objects.ProjectOverlay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /** Separate from chat. One row per small text delta, no source URI or caller-supplied file names. */
 internal class EditDatabase(context: Context, name: String? = "edits.db") :
@@ -102,9 +106,27 @@ internal class EditDatabase(context: Context, name: String? = "edits.db") :
         return header.copy(drafts = drafts.asReversed(), versions = versions).also { it.verify() }
     }
 
+    private val latest = MutableStateFlow<ProjectOverlay?>(null)
+    val changes = latest.asStateFlow()
+
+    private fun view(book: EditBook): ProjectOverlay {
+        // Never retain the full edit book (including private drafts) in the read view.
+        val scope = book.scope
+        val head = book.head
+        return ProjectOverlay.committed(book) {
+            readableDatabase.rawQuery("SELECT version,epoch FROM books WHERE binding=?", arrayOf(scope.binding)).use {
+                if (it.moveToFirst()) it.getInt(0) == head.version && it.getLong(1) == head.epoch
+                else head == Head()
+            }
+        }
+    }
+
+    fun overlay(id: SnapshotId) = view(update(id.editScope()) { it })
+
     override fun update(scope: EditScope, operation: (EditBook) -> EditBook): EditBook {
         val db = writableDatabase
-        return db.transaction {
+        var notify = false
+        val result = db.transaction {
             val old = read(db, scope)
             val next = operation(old)
             if (next != old) {
@@ -124,8 +146,11 @@ internal class EditDatabase(context: Context, name: String? = "edits.db") :
                 db.execSQL("UPDATE books SET version=?,epoch=?,issued=?,seal=? WHERE binding=?",
                     arrayOf<Any>(next.head.version, next.head.epoch, next.issued, seal(next, after), key))
                 checkEdit(read(db, scope) == next, EditIssue.DAMAGED)
+                notify = next.head != old.head
             }
             next
         }
+        if (notify) latest.value = view(result)
+        return result
     }
 }

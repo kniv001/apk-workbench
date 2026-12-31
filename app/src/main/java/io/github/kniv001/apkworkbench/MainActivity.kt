@@ -131,17 +131,32 @@ private fun Workbench(model: ProjectsModel) {
             )
         } else {
             key(workspace.snapshot.id) {
-                val index = requireNotNull(state.index)
+                val initial = requireNotNull(state.index)
+                val overlay by model.overlays.collectAsState()
+                val index = remember(initial, overlay) {
+                    val latest = overlay
+                    if (latest != null && latest.scope == initial.overlay.scope && latest.head.epoch > initial.overlay.head.epoch)
+                        ProjectIndex(workspace.snapshot, overlay = latest)
+                    else initial
+                }
                 val chat by model.chat.state.collectAsState()
                 val book = chat.conversation?.takeIf { it.project == workspace.project.id }
                 val pages = rememberSaveableStateHolder()
                 var page by rememberSaveable { mutableStateOf("chat") }
+                var graphPath by rememberSaveable { mutableStateOf<String?>(null) }
+                var graphKey by rememberSaveable { mutableStateOf<String?>(null) }
                 var reveal by rememberSaveable { mutableStateOf<String?>(null) }
                 var scope by rememberSaveable { mutableStateOf<Area?>(null) }
                 var showAll by rememberSaveable { mutableStateOf(false) }
                 val area = if (showAll) null else scope
                 fun locate(ref: IndexRef) {
                     if (index.accepts(ref)) {
+                        if (ref.address != null) {
+                            graphPath = ref.path
+                            graphKey = ref.key
+                            page = "graph"
+                            return
+                        }
                         if (ref.path != null && io.github.kniv001.apkworkbench.core.elf.soPath(ref.path)) {
                             scope = null
                             showAll = true
@@ -184,6 +199,17 @@ private fun Workbench(model: ProjectsModel) {
                 pages.SaveableStateProvider(page) {
                     when (page) {
                         "edits" -> EditsScreen(editHost) { page = "files" }
+                        "graph" -> io.github.kniv001.apkworkbench.features.ObjectBrowser(
+                            workspace, index, graphKey, initialPath = graphPath, onBack = { page = "tree" },
+                            canCite = ::canCite, cite = ::cite,
+                            open = { origin ->
+                                scope = null
+                                showAll = true
+                                page = "files"
+                                model.select(index.related(origin).single(), null, origin.dexClass,
+                                    origin.takeIf { it.dexMember != null || it.soSymbol != null })
+                            },
+                        )
                         "tree" -> StructureScreen(
                             index, reveal, onRevealed = { reveal = null }, onBack = { page = "chat" },
                             onFiles = { group, entry ->
@@ -194,6 +220,7 @@ private fun Workbench(model: ProjectsModel) {
                                 if (entry != null) model.select(entry, null)
                             },
                             canCite = ::canCite, onReference = ::cite, jni = jni,
+                            onGraph = { graphPath = null; graphKey = null; page = "graph" },
                         )
                         "files" -> Column(Modifier.fillMaxSize()) {
                             val listing = remember(area) { index.listing(area) }
