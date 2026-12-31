@@ -78,6 +78,9 @@ internal class ProjectStore(private val context: Context) {
     }
 
     fun forget(project: Project) {
+        if (project.sourceKey.startsWith(APK_KEY)) {
+            DependencyIndex.forget(ApkSource.dependencyCache(context.cacheDir), project.id)
+        }
         save(project.id, null)
         if (project.sourceKey != SAMPLE) release(project.sourceKey.removePrefix(APK_KEY).toUri())
     }

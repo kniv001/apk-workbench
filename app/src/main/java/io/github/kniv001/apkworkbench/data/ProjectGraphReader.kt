@@ -1,11 +1,13 @@
 package io.github.kniv001.apkworkbench.data
 
+import io.github.kniv001.apkworkbench.core.apk.ApkSource
 import io.github.kniv001.apkworkbench.core.dex.*
 import io.github.kniv001.apkworkbench.core.edit.*
 import io.github.kniv001.apkworkbench.core.elf.*
 import io.github.kniv001.apkworkbench.core.objects.*
 import io.github.kniv001.apkworkbench.core.resources.*
 import io.github.kniv001.apkworkbench.core.workspace.*
+import java.io.File
 
 /** One bounded projection per user request. Never open a neighbour outside the caller's grant. */
 internal class ProjectGraphReader(
@@ -14,11 +16,13 @@ internal class ProjectGraphReader(
     private val expanded: Set<String> = emptySet(),
     private val focus: String? = null,
     private val priority: Set<String> = expanded,
+    cacheFile: File? = (ws.indexedSource as? ApkSource)?.dependencyCache,
 ) {
     var graph = GraphBuilder(index)
         private set
     private var segments = 0
     val layer = index.overlay
+    val parts = DependencyIndex(cacheFile, layer, ::check)
     val files = index.visible.filter { allowed(it.ref.path) }.associateBy { it.ref.path }
     val roots = mutableMapOf<String, ObjectKey>()
 
@@ -153,7 +157,10 @@ internal class ProjectGraphReader(
         return read()
     }
 
-    fun read(number: Int = 0, resourceAnchor: String = ""): ProjectGraph {
+    fun read(number: Int = 0, resourceAnchor: String = ""): ProjectGraph =
+        parts.use { project(number, resourceAnchor) }
+
+    private fun project(number: Int, resourceAnchor: String): ProjectGraph {
         require(number in 0..MAX_GRAPH_WINDOW && roots.isEmpty())
         window = number
         ws.verifySnapshot(cancelled)
@@ -174,6 +181,9 @@ internal class ProjectGraphReader(
         val result = graph.build(deferred, window, more, support, segments)
         ws.verifySnapshot(cancelled)
         layer.verify()
+        parts.publish()
+        check()
+        layer.verify()
         return result
     }
 
@@ -182,8 +192,10 @@ internal class ProjectGraphReader(
         files[TABLE_PATH]?.let { entry ->
             file(TABLE_PATH) ?: return@let
             attempt {
-                val raw = bytes(entry, 12 * 1024 * 1024)
-                table = resourceTable(patchTable(raw, layer.at(TABLE_PATH)), ::check)
+                table = parts.part(TABLE_PATH, resourceCodec) {
+                    val raw = bytes(entry, 12 * 1024 * 1024)
+                    resourceTable(patchTable(raw, layer.at(TABLE_PATH)), ::check)
+                }
                 if (table.partial) graph.incomplete = true
                 resourceNodes(table, resourceAnchor)
             }
@@ -191,40 +203,78 @@ internal class ProjectGraphReader(
         var total = if (graph.across) 32 * 1024 * 1024 else 4 * 1024 * 1024
         var remaining = 0
         for ((i, entry) in xml.withIndex()) attempt {
-            if (i % 48 == 0) remaining = minOf(total, 4 * 1024 * 1024)
+            if (i % 48 == 0) {
+                remaining = minOf(total, 4 * 1024 * 1024)
+                if (!graph.full && remaining > 0) {
+                    val paths = xml.subList(i, minOf(i + 48, xml.size)).mapNotNull {
+                        val path = it.ref.path
+                        path.takeIf { path in roots && path !in layer.paths }
+                    }
+                    parts.prefetchXml(paths)
+                }
+            }
             if (graph.full || entry.size > remaining) {
                 graph.truncated = true
                 return@attempt
             }
             val path = entry.ref.path
             val root = roots[path] ?: return@attempt
-            val raw = bytes(entry, minOf(remaining, 2 * 1024 * 1024))
-            remaining -= raw.size
-            total -= raw.size
-            val doc = decodeXml(patchXml(raw, layer.at(path), table))
-            if (path == MANIFEST_PATH) attempt {
-                val info = doc.manifest()
-                if (info.split) graph.incomplete = true
-                for (launch in info.launchers.take(64)) {
-                    val cls = (launch.target ?: launch.name).replace('.', '/')
-                    graph.link(root, Relation.COMPONENT, "class/L$cls;", "MAIN")
-                }
-                if (info.launchers.size > 64) graph.incomplete = true
+            valid(entry.size in 1..(2L * 1024 * 1024), Gap.LIMIT)
+            remaining -= entry.size.toInt()
+            total -= entry.size.toInt()
+            // Only compiled edits need the table for patch validation. All other XML
+            // contains symbolic names or IDs which we bind against today's table below.
+            val option = when {
+                layer.at(path).isEmpty() -> ""
+                table.entries.isEmpty() -> "unbound"
+                else -> parts.revision(TABLE_PATH)
             }
-            doc.walk { node ->
-                check()
-                for (attr in node.attributes) {
-                    val id = table.reference(attr.value)
-                    if (id != null && id !in groups) resourceGroup(table, id)
-                    val target = if (id != null) resourceName(id) else {
-                        val rawName = attr.value.text ?: continue
-                        if (!rawName.startsWith('@') || '/' !in rawName) continue
-                        "res/" + rawName.drop(1)
-                    }
-                    graph.link(root, Relation.ATTRIBUTE, target, "${attr.displayName.take(100)} · L${node.line}")
+            val part = parts.part(path, markupCodec, option) {
+                markup(path, bytes(entry, 2 * 1024 * 1024), table)
+            }
+            if (part.partial) graph.incomplete = true
+            if (part.truncated) graph.truncated = true
+            for (use in part.uses) {
+                if (use.relation == Relation.COMPONENT) {
+                    graph.link(root, use.relation, use.target, use.evidence)
+                    continue
                 }
+                val id = table.reference(ResourceValue(3, 0, use.target))
+                if (id != null && id !in groups) resourceGroup(table, id)
+                val target = when {
+                    id != null -> resourceName(id)
+                    '/' in use.target -> "res/" + use.target.drop(1)
+                    else -> continue
+                }
+                graph.link(root, use.relation, target, use.evidence)
             }
         }
+    }
+
+    private fun markup(path: String, raw: ByteArray, table: ResourceTable): MarkupPart {
+        val doc = decodeXml(patchXml(raw, layer.at(path), table))
+        val uses = mutableListOf<Use>()
+        var partial = false
+        val limit = UseBudget()
+        if (path == MANIFEST_PATH) try {
+            val info = doc.manifest()
+            partial = info.split || info.launchers.size > 64
+            for (launch in info.launchers.take(64)) {
+                val cls = (launch.target ?: launch.name).replace('.', '/')
+                limit.add(uses, Relation.COMPONENT, "class/L$cls;", "MAIN")
+            }
+        } catch (_: DecodeFailure) {
+            partial = true
+        }
+        doc.walk { node ->
+            check()
+            for (attr in node.attributes) {
+                val target = attr.value.reference?.let { "@" + it.hexId() }
+                    ?: attr.value.text?.takeIf { it.startsWith('@') } ?: continue
+                limit.add(uses, Relation.ATTRIBUTE, target, "${attr.displayName.take(100)} · L${node.line}")
+            }
+        }
+        return MarkupPart(uses, partial, limit.truncated)
     }
 
     private fun resourceName(id: Int) = (if (id ushr 24 == 1) "android:" else "") + "resource/" + id.hexId()

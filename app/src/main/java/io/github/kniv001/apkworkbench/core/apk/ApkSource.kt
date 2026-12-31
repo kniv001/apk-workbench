@@ -23,6 +23,7 @@ internal class ApkSource private constructor(
     private val reads: AtomicLong,
     cancelled: () -> Boolean,
 ) : IndexedSource {
+    internal val dependencyCache get() = dependencyCache(cache)
     private val folders = HashMap<String, MutableList<Child>>()
     private val contents = HashMap<String, ApkEntry>()
     private val temporary = scratchFiles()
@@ -258,6 +259,7 @@ internal class ApkSource private constructor(
     }
 
     companion object {
+        fun dependencyCache(cache: File) = File(cache, "dependency-index.db")
         val LIMITS = Limits(maxEntries = 49152, maxDepth = 33)
         fun mount(
             key: String, open: () -> ApkHandle, cache: File, projectId: String, cancelled: () -> Boolean,

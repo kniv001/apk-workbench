@@ -57,6 +57,14 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - 结果中的段数表示合并的输入范围。待展开文件、未解析边和歧义边分别计数。未解析和歧义的边不参与遍历。命中预算或单个工厂解析不全时只展示已确认的静态证据。结果不能证明运行时可达性。
 - `CrossSegmentTest` 默认使用小型自建样本。大文件复测在已有 `access-compressed-mixed.apk` 夹具的前提下运行 `python scripts/graph_impact_fixture.py`。将生成的 `.gradle/large-dex/impact-probe.apk` 放入 Debug 应用私有缓存，向 AndroidJUnitRunner 传入 `-e class io.github.kniv001.apkworkbench.CrossSegmentTest -e impactProbe true`。按需添加 `-e expandCode true` 展开 `classes8.dex`，或另跑 `-e sampleMemory true` 采样内存。查看日志标签 `AW.Impact`。计时从完成挂载后的建图开始，不包含 APK 导入、网络推理或屏幕绘制。
 
+### 依赖图增量索引
+
+首次查询按需解析可见的 APK 条目，在应用私有缓存中保存 XML 引用、资源表与变体、DEX 声明与指令引用、SO 导出和依赖。重开工程仍可复用。每次请求用当前授权范围重新关联跨文件引用，并重新计算闭包与影响范围。目录工程和内置样本不写入这份缓存。
+
+- 提交后，下一次查询按条目重建变更的部分。改动同一 XML 的两个属性只重建一条。已修改的编译 XML 还依赖校验所用的资源表版本。未修改的 XML 只保留原始名称或 ID，随当前资源表重新解析目标。草稿不参与索引，撤销和恢复可复用保留的旧内容。旧游标和对象引用仍然失效。
+- 索引可由系统回收。删除工程时清理对应记录。按最早写入顺序淘汰，最多 24,000 条、32 MiB 有效载荷。SQLite 页、路径和日志另占空间。每条最多 768 KiB，每次查询暂存写入最多 6 MiB。超限结果当次照常使用。损坏记录按需重建，存储不可用时退回即时解析。原有解析预算、快照验证及编译修改的整包来源校验仍然生效。
+- 用上节的大文件夹具，连续两次启动 AndroidJUnitRunner。两次均传入 `-e class io.github.kniv001.apkworkbench.IncrementalGraphTest#reopenChangeUndoAndRepair -e impactProbe true`，第一次加 `-e phase cold`，第二次加 `-e phase resume`。测试只清空专用工程的索引和编辑记录，显式展开 `classes8.dex`。单独采样时两次均追加 `-e sampleMemory true`。连续重查可在第二次追加 `-e repeats 30`，测试支持 1 到 50 次。查看 `AW.Index` 日志，`us` 从挂载后读取版本计至影响范围遍历完成，`commit_us` 单列提交耗时。堆与 PSS 单位为 KiB，`read`、`archive`、`inflated` 分别是工作区交付量、归档读取量和解压量，单位为字节，不含 SQLite 读写。
+
 ### 跨文件提交
 
 1. 编辑后直接返回，保留两份或更多草稿。打开「草稿箱与版本 → 批量提交」，勾选基于当前工程版本的草稿。旧草稿须先另存。同一文本文件、XML 字段、资源配置或 DEX 方法不能重复选择。

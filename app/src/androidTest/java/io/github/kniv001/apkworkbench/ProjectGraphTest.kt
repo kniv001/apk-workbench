@@ -92,6 +92,7 @@ class ProjectGraphTest {
             }
             assertEquals(sha, digest(apk.readBytes()))
         } finally {
+            DependencyIndex.forget(ApkSource.dependencyCache(app.cacheDir), project.id)
             apk.delete()
             app.deleteDatabase(dbName)
         }
@@ -176,7 +177,18 @@ class ProjectGraphTest {
 
     @Test fun crossDexAndJniEdgesDoNotConflateOverloadsOrAbis() = exercise { ws, db ->
         if (!BuildConfig.JNI_BROWSER) return@exercise
-        val graph = ProjectGraphReader(ws, index(ws, db)).read()
+        val index = index(ws, db)
+        val cold = ProjectGraphReader(ws, index).read()
+        val cached = ProjectGraphReader(ws, index)
+        val graph = cached.read()
+        assertTrue(cached.parts.metrics.hits > 0)
+        assertTrue(cached.parts.metrics.rebuilt.isEmpty())
+        assertEquals(cold.nodes, graph.nodes)
+        assertEquals(cold.edges, graph.edges)
+        val limited = ProjectGraphReader(ws, index, allowed = { it.endsWith("/libpalette.so") }).read()
+        assertTrue(limited.nodes.values.all { it.key.path.endsWith("/libpalette.so") })
+        val dep = limited.edges.single { it.relation == Relation.NEEDED && it.evidence == "libm.so" }
+        assertNull(dep.to)
         val worker = "Ldev/kniv001/workbench/linksprobe/Worker;->"
         fun count(address: String, kind: Relation): Int {
             val key = graph.resolve(address).single().key
@@ -204,24 +216,27 @@ class ProjectGraphTest {
         val owner = "Ldev/kniv001/workbench/flowprobe/Calculator;"
         val editor = Editing(ws, db)
         val d = editor.resources.inspect(editor.load(), "apk/classes2.dex", methodKey(owner, "choose(I)I")).draft
-        fun calls(): List<Dependency> {
-            val graph = ProjectGraphReader(ws, index(ws, db)).read()
+        fun calls(rebuilt: Set<String>? = null): List<Dependency> {
+            val reader = ProjectGraphReader(ws, index(ws, db))
+            val graph = reader.read()
+            if (rebuilt != null) assertEquals(rebuilt, reader.parts.metrics.rebuilt)
+            assertEquals(ProjectGraphReader(ws, reader.index, cacheFile = null).read().edges, graph.edges)
             val obj = graph.resolve("method/$owner->choose(I)I").single()
             return graph.outgoing[obj.key].orEmpty().filter { it.relation == Relation.CALL }
         }
         val before = calls()
         val replacement = ".locals 1\ninvoke-static {p0}, $owner->twice(I)I\nmove-result v0\nreturn v0"
         editor.commit(editor.preflight(editor.checkpoint(d, replacement).drafts.last()))
-        val edge = calls().single()
+        val edge = calls(setOf(d.path)).single()
         assertTrue(edge.evidence.startsWith("Overlay"))
         assertEquals("method/$owner->twice(I)I", edge.to!!.name.local)
         val next = editor.resources.inspect(editor.load(), d.path, d.field).draft
         editor.commit(editor.preflight(editor.checkpoint(next, ".locals 0\nreturn p0").drafts.last()))
-        assertTrue(calls().isEmpty())
+        assertTrue(calls(setOf(d.path)).isEmpty())
         editor.move(editor.load().head, false)
-        assertEquals(edge, calls().single())
+        assertEquals(edge, calls(emptySet()).single())
         editor.move(editor.load().head, false)
-        assertEquals(before, calls())
+        assertEquals(before, calls(emptySet()))
     }
     @Test fun largeFileStaysBounded() {
         if (InstrumentationRegistry.getArguments().getString("graphProof") != "true" || !BuildConfig.DEX_BROWSER) return
@@ -404,8 +419,16 @@ class ProjectGraphTest {
         val ticket = editor.preflight(drafts)
         val request = GraphQuery(dimen, GraphMode.INCOMING)
         val cursor = GraphCursor(index(ws, db), request).token(0, 1)
-        fun checkLayer(store: EditDatabase, applied: Boolean) {
-            val graph = ProjectGraphReader(ws, index(ws, store)).read()
+        fun checkLayer(store: EditDatabase, applied: Boolean, rebuilt: Set<String>? = null) {
+            val reader = ProjectGraphReader(ws, index(ws, store))
+            val graph = reader.read()
+            if (rebuilt != null) {
+                assertTrue(reader.parts.metrics.hits > 0)
+                assertEquals(rebuilt, reader.parts.metrics.rebuilt)
+                val fresh = ProjectGraphReader(ws, reader.index, cacheFile = null).read()
+                assertEquals(fresh.nodes, graph.nodes)
+                assertEquals(fresh.edges, graph.edges)
+            }
             val resource = graph.resolve(dimen).single()
             assertEquals(applied, resource.changed)
             assertTrue((if (applied) "28dp" else "32dp") in resource.detail)
@@ -433,14 +456,14 @@ class ProjectGraphTest {
             val reopened = Editing(ws, again)
             assertEquals(version, reopened.commit(ticket))
             assertEquals(drafts, reopened.load().overlay)
-            checkLayer(again, true)
+            checkLayer(again, true, setOf(first, TABLE_PATH))
             val undo = reopened.move(reopened.load().head, false)
             assertTrue(undo.overlay.isEmpty())
-            checkLayer(again, false)
+            checkLayer(again, false, emptySet())
             // An undo returns to the same contents, with a new epoch.
             assertNull(GraphCursor(index(ws, again), request).position(cursor))
             assertEquals(drafts, reopened.move(undo.head, true).overlay)
-            checkLayer(again, true)
+            checkLayer(again, true, emptySet())
             val report = reopened.candidate(reopened.load().head, db.candidates)
             assertEquals(setOf("resources.arsc", first.drop(4)), report.changed.toSet())
             db.candidates.resolve(reopened.load().scope.binding + ".apk").delete()
