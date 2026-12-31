@@ -6,9 +6,10 @@ import io.github.kniv001.apkworkbench.core.workspace.*
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Read either defined classes or one class's declared members. Never relay strings, code or whole files. */
+/** Read class and member metadata. Never relay the string pool, code or whole files. */
 internal fun inspectDex(
     source: ReadWorkspace, file: Entry, owner: Int?, query: String, offset: Int, cancelled: () -> Boolean,
+    section: String? = null,
 ): JSONObject {
     val dex = DexReader(source, file, cancelled)
     val rows = JSONArray()
@@ -16,6 +17,30 @@ internal fun inspectDex(
     val value = JSONObject().put("path", file.ref.path).put("version", h.version)
         .put("defined_classes", h.classes).put("method_ids", h.methods).put("field_ids", h.fields)
         .put("string_ids", h.strings).put("offset", offset).put("items", rows)
+    if (section != null) {
+        dexCheck(owner == null)
+        val table = when (section) {
+            "methods" -> DexIndex.METHOD
+            "fields" -> DexIndex.FIELD
+            else -> throw DexFailure(DexProblem.INVALID)
+        }
+        val page = dex.search(table, query, offset, limit = 16)
+        value.put("section", section).put("skipped", page.skipped)
+        var budget = 3072
+        var next = page.next
+        for (hit in page.hits) {
+            val row = JSONObject().put("id", hit.id).put("symbol", hit.text)
+            if (hit.truncated) row.put("truncated", true)
+            budget -= row.toString().length
+            if (budget < 0 && rows.length() > 0) {
+                next = hit.id
+                break
+            }
+            rows.put(row)
+        }
+        if (next < table.size(h)) value.put("next_offset", next)
+        return value
+    }
     val detail = owner?.let(dex::detail)
     if (detail != null) {
         value.put("class_index", detail.owner.index).put("class", detail.owner.name.take(512))

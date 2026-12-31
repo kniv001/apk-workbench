@@ -179,13 +179,22 @@ internal class DexReader private constructor(
     }
 
     // Modified UTF-8 counts UTF-16 code units, including separately encoded surrogate pairs.
-    fun string(index: Int, max: Int = 65536): String {
+    fun string(index: Int, max: Int = 65536): String = checkNotNull(readString(index, max, null))
+
+    internal fun readString(index: Int, max: Int, filter: AsciiNeedle?): String? {
         val c = Cursor(pointer(uint(strings.row(index))))
         val size = c.uleb()
         if (size > max) throw DexFailure(DexProblem.LIMIT, recordOnly = true)
         dexCheck(size <= 4_194_304 - chars, DexProblem.LIMIT)
         chars += size
         range(c.at, size + 1)
+        if (filter != null && size >= 1024) {
+            val ascii = filter.match(bytes, c.at, size) { tick() }
+            if (ascii != null) {
+                dexCheck(byte(c.at + size) == 0)
+                return if (ascii) filter.text(size) else null
+            }
+        }
         val result = CharArray(size)
         for (i in result.indices) {
             if (i % 1024 == 0) tick()
@@ -314,6 +323,18 @@ internal class DexReader private constructor(
             }
         }
         return members
+    }
+
+    /** Resolve an ID only on selection. A referenced type need not be defined in this DEX. */
+    internal fun declaringClass(table: DexIndex, index: Int): Int? {
+        val row = when (table) {
+            DexIndex.FIELD -> fields.row(index)
+            DexIndex.METHOD -> methods.row(index)
+            else -> throw DexFailure(DexProblem.INVALID)
+        }
+        val type = short(row)
+        dexCheck(type < types.count)
+        return definitions[type].takeIf { it >= 0 }
     }
 
     internal fun fieldSymbol(index: Int): String {

@@ -1,16 +1,16 @@
 <resources>
     <string name="dex_files">DEX 类浏览 · %1$d</string>
     <string name="dex_cite">引用类</string>
-    <string name="dex_classes">类 %1$d</string>
-    <string name="dex_strings">字符串 %1$d</string>
-    <string name="dex_counts">索引 · 类型 %1$d　字段 %2$d　方法 %3$d</string>
+    <string name="dex_classes">类</string>
+    <string name="dex_strings">字符串</string>
+    <string name="dex_counts">类型 %1$d</string>
     <string name="dex_version">暂不支持此 DEX 版本。</string>
     <string name="dex_invalid">DEX 数据不完整或结构无效。</string>
     <string name="dex_limit">超出本次读取上限。</string>
     <string name="dex_find_string">搜索字符串</string>
     <string name="dex_find_class">搜索类名或包名</string>
     <string name="dex_find_member">筛选字段和方法</string>
-    <string name="dex_up">‹ 类列表</string>
+    <string name="dex_up">‹ 返回</string>
     <string name="dex_empty">没有匹配项</string>
     <string name="dex_partial">仅列出部分结果</string>
     <string name="dex_method">方法</string>
@@ -34,4 +34,7 @@
     <string name="smali_prev">上一方法</string>
     <string name="smali_next">下一方法</string>
     <string name="smali_unavailable">此方法暂不支持 Smali 预览，可在方法详情查看代码单元。</string>
+    <string name="dex_scan">已查 %1$d/%2$d · 命中 %3$d · 跳过 %4$d</string>
+    <string name="dex_find_symbol">搜索类名、成员名或签名</string>
+    <string name="dex_reference_only">此 DEX 中只有引用，未找到对应声明。</string>
 </resources>

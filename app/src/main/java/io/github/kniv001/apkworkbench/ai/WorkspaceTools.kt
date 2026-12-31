@@ -81,8 +81,8 @@ internal class WorkspaceTools {
                 "Read ELF architecture and declared dependencies (section needed) or dynamic export names (section exports). Optional query filters names. Continue with next_offset. An issue means the result is incomplete.",
                 "path", "path", "section", "query", "offset")
             if (files && dex) add("inspect_dex",
-                "Read static class definitions by path, or declared members with class_index. Optional query filters names. Continue with next_offset. IDs may include external references.",
-                "path", "path", "class_index", "query", "offset")
+                "List classes by path, declared members with class_index, or DEX-wide symbol IDs with section methods or fields (omit class_index). IDs include references. Optional query filters names or signatures. Continue with next_offset even on empty pages.",
+                "path", "path", "class_index", "query", "offset", "section")
             return tools
         }
     }

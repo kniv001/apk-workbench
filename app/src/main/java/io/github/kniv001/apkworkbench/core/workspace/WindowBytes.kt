@@ -20,6 +20,21 @@ internal class WindowBytes(
     private var cacheStart = -1
     private var cache = byteArrayOf()
 
+    /** Bulk read into caller-owned storage, without exposing a borrowed page. */
+    fun copyTo(start: Int, destination: ByteArray, count: Int) {
+        if (start < 0 || count !in 0..destination.size || start.toLong() + count > length)
+            throw WorkspaceException(Problem.RANGE)
+        var copied = 0
+        while (copied < count) {
+            val pos = start + copied
+            get(pos)
+            val offset = pos - cacheStart
+            val n = minOf(count - copied, cache.size - offset)
+            cache.copyInto(destination, copied, offset, offset + n)
+            copied += n
+        }
+    }
+
     operator fun get(at: Int): Int {
         if (at < 0 || at.toLong() >= length) throw WorkspaceException(Problem.RANGE)
         val start = at / blockSize * blockSize

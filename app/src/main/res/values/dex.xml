@@ -1,16 +1,16 @@
 <resources>
     <string name="dex_files">DEX browser · %1$d</string>
     <string name="dex_cite">Cite class</string>
-    <string name="dex_classes">Classes %1$d</string>
-    <string name="dex_strings">Strings %1$d</string>
-    <string name="dex_counts">IDs · Types %1$d · Fields %2$d · Methods %3$d</string>
+    <string name="dex_classes">Classes</string>
+    <string name="dex_strings">Strings</string>
+    <string name="dex_counts">Types %1$d</string>
     <string name="dex_version">Unsupported DEX version.</string>
     <string name="dex_invalid">Incomplete or invalid DEX data.</string>
     <string name="dex_limit">Read limit reached.</string>
     <string name="dex_find_string">Search strings</string>
     <string name="dex_find_class">Search classes or packages</string>
     <string name="dex_find_member">Filter fields and methods</string>
-    <string name="dex_up">‹ Classes</string>
+    <string name="dex_up">‹ Back</string>
     <string name="dex_empty">No matches</string>
     <string name="dex_partial">Partial results</string>
     <string name="dex_method">Method</string>
@@ -34,4 +34,7 @@
     <string name="smali_prev">Previous</string>
     <string name="smali_next">Next</string>
     <string name="smali_unavailable">No Smali preview for this method. See the code units in method details.</string>
+    <string name="dex_scan">Scanned %1$d/%2$d · Matches %3$d · Skipped %4$d</string>
+    <string name="dex_find_symbol">Search classes, names or signatures</string>
+    <string name="dex_reference_only">Reference only. No matching declaration in this DEX.</string>
 </resources>

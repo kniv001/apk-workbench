@@ -162,8 +162,10 @@ internal class WorkspaceContext(
                 } else null
                 val query = args.opt("query") ?: ""
                 if (query !is String || query.length > 128) return invalid()
+                val section = if (args.has("section")) args.opt("section") as? String ?: return invalid() else null
+                if (section != null && (owner != null || section !in setOf("methods", "fields"))) return invalid()
                 try {
-                    val data = inspectDex(source, entry, owner, query, offset.toInt(), cancelled)
+                    val data = inspectDex(source, entry, owner, query, offset.toInt(), cancelled, section)
                     reads += index.file(path).copy(dexClass = owner)
                     data
                 } catch (e: io.github.kniv001.apkworkbench.core.dex.DexFailure) {

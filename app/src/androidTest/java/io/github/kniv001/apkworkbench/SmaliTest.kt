@@ -3,14 +3,22 @@ package io.github.kniv001.apkworkbench
 import android.database.sqlite.SQLiteDatabase
 import android.graphics.Bitmap
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.kniv001.apkworkbench.core.apk.*
 import io.github.kniv001.apkworkbench.core.dex.DexReader
+import io.github.kniv001.apkworkbench.core.dex.DexIndex
+import io.github.kniv001.apkworkbench.core.dex.search
 import io.github.kniv001.apkworkbench.core.edit.*
 import io.github.kniv001.apkworkbench.core.project.Project
 import io.github.kniv001.apkworkbench.core.workspace.*
@@ -67,15 +75,110 @@ class SmaliTest {
         return ui.onNodeWithTag(tag)
     }
 
-    private fun show(input: SmaliInput, tasks: SmaliTasks, owner: Int) {
+    private fun show(input: SmaliInput, tasks: SmaliTasks, owner: Int?) {
         ui.runOnUiThread {
             ui.activity.setContent {
                 MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme()) {
-                    CompositionLocalProvider(LocalSmali provides tasks) {
-                        DexPane(input.ws, input.entry, owner, {}, { error("Unexpected fallback") }) { error(it.name) }
+                    Surface(Modifier.fillMaxSize().safeDrawingPadding()) {
+                        CompositionLocalProvider(LocalSmali provides tasks) {
+                            val selected = remember { mutableStateOf(owner) }
+                            DexPane(input.ws, input.entry, selected.value, { selected.value = it }, { error("Unexpected fallback") }) { error(it.name) }
+                        }
                     }
                 }
             }
+        }
+    }
+
+    @Test fun searchSymbolsOpenOverloadAndShowExternalReference() = exercise { input, _, tasks, _ ->
+        val dex = DexReader(input.ws, input.entry)
+        val target = dex.detail(0).members.single { it.signature == "score(I)I" }
+        show(input, tasks, null)
+        node("dexMethods").performClick()
+        node("dexSearch").performTextReplacement("score(i)i")
+        node("dexMatches").assertIsDisplayed()
+        node("dexRow:${target.index}").performClick()
+        node("methodSmali").performClick()
+        node("smaliText").assertIsDisplayed()
+        ui.onNodeWithText("add-int/lit8", substring = true).assertIsDisplayed()
+        node("smaliClose").performClick()
+        node("dexOwner").performClick()
+        node("dexRow:${target.index}").assertIsDisplayed()
+        val ref = (0 until dex.header.methods).first { "Ljava/lang/Object;-><init>" in dex.methodSymbol(it) }
+        node("dexSearch").performTextReplacement("Object;-><init>")
+        node("dexRow:$ref").performClick()
+        ui.waitUntil(10000) {
+            ui.onAllNodesWithText(ui.activity.getString(R.string.dex_reference_only), substring = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithTag("methodSmali").assertDoesNotExist()
+    }
+
+    @Test fun largeDexSearchAndRestoreScroll() {
+        if (InstrumentationRegistry.getArguments().getString("dexSearchUi") != "true") return
+        exercise(large = true) { input, store, tasks, _ ->
+            val log = File(ui.activity.cacheDir, "dex-search.txt")
+            val dex = DexReader(input.ws, input.entry)
+            log.writeText("dex=${input.entry.size} methods=${dex.header.methods} strings=${dex.header.strings}\n")
+            fun scan(index: DexIndex, query: String, expected: Int): List<Int> {
+                input.ws.trim()
+                val apk = input.ws.indexedSource as ApkSource
+                val before = apk.stats()
+                val bytes = input.ws.stats().bytesRead
+                val ids = mutableListOf<Int>()
+                val start = System.nanoTime()
+                var first = -1L
+                var cursor = 0
+                var batches = 0
+                while (cursor < index.size(dex.header)) {
+                    val page = DexReader(input.ws, input.entry).search(index, query, cursor)
+                    assertEquals(0, page.skipped)
+                    assertTrue(page.next > cursor)
+                    if (first < 0 && page.hits.isNotEmpty()) first = (System.nanoTime() - start) / 1000
+                    cursor = page.next
+                    batches++
+                    page.hits.mapTo(ids) { it.id }
+                }
+                val elapsed = (System.nanoTime() - start) / 1000
+                val after = apk.stats()
+                log.appendText("$index query=$query count=${ids.size} batches=$batches firstUs=$first elapsedUs=$elapsed " +
+                    "window=${input.ws.stats().bytesRead - bytes} archive=${after.archiveBytes - before.archiveBytes} " +
+                    "inflated=${after.inflatedBytes - before.inflatedBytes}\n")
+                assertEquals(expected, ids.size)
+                assertEquals(ids.distinct().sorted(), ids)
+                return ids
+            }
+            val ids = scan(DexIndex.METHOD, "calc0(I)I", 1336)
+            scan(DexIndex.STRING, "Payload1335;", 1)
+            show(input, tasks, null)
+            node("dexMethods").performClick()
+            node("dexSearch").performTextReplacement("calc0(I)I")
+            for (pos in 0..608 step 32) {
+                node("dexMatches").performScrollToIndex(pos)
+                node("dexRow:${ids[pos]}").assertIsDisplayed()
+            }
+            store.readableDatabase.rawQuery("SELECT count(*) FROM sections", null).use {
+                assertTrue(it.moveToFirst())
+                assertEquals(0, it.getInt(0))
+            }
+            instrumentation.uiAutomation.takeScreenshot().let { screen ->
+                File(ui.activity.cacheDir, "dex-search.png").outputStream().use {
+                    check(screen.compress(Bitmap.CompressFormat.PNG, 100, it))
+                }
+                screen.recycle()
+            }
+            node("dexRow:${ids[608]}").performClick()
+            node("methodSmali").performClick()
+            node("smaliText").assertIsDisplayed()
+            node("smaliClose").performClick()
+            node("dexOwner").performClick()
+            node("dexRow:${ids[608]}").assertIsDisplayed()
+            node("dexMatches").performScrollToIndex(0)
+            node("dexRow:${ids[0]}").assertIsDisplayed()
+            node("dexSearch").performTextReplacement("no-such-method")
+            node("dexSearch").performTextReplacement("Payload1335;->calc0")
+            node("dexRow:${ids.last()}").assertIsDisplayed()
+            log.appendText("jump=608 restored=true lastId=${ids.last()} sectionsBeforeSelection=0\n")
         }
     }
 
@@ -126,7 +229,9 @@ class SmaliTest {
         val member = DexReader(input.ws, input.entry).detail(0).members.single { it.signature == "score(I)I" }
         node("dexMembers").performScrollToNode(hasTestTag("method:${member.index}"))
         node("method:${member.index}").performClick()
-        node("methodSmali").performClick()
+        val preview = node("methodSmali").assertIsDisplayed()
+        ui.onNodeWithText("->score(I)I", substring = true).assertIsDisplayed()
+        preview.performClick()
         node("smaliText").assertIsDisplayed()
         ui.onNodeWithText("add-int/lit8", substring = true).assertIsDisplayed()
         node("smaliTask").performClick()

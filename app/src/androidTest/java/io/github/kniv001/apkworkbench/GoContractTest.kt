@@ -449,6 +449,20 @@ class GoContractTest {
             for (bad in listOf("other.dex", "../one.dex", "/one.dex", "content://one.dex")) {
                 assertTrue(reader.call("inspect_dex", JSONObject().put("path", bad)) { false }.has("error"))
             }
+            val symbols = JSONObject().put("path", "one.dex").put("section", "methods").put("query", "tone")
+            assertTrue(meta.call("inspect_dex", symbols) { false }.has("error"))
+            val search = context(WorkspaceAccess.FILES)
+            val found = search.call("inspect_dex", symbols) { false }
+            assertEquals(2, found.getJSONArray("items").length())
+            assertTrue("Palette;->tone(I)I" in found.toString())
+            assertFalse("山海" in found.toString() || "code_item" in found.toString())
+            assertTrue(search.call("inspect_dex", symbols.put("class_index", 0)) { false }.has("error"))
+            symbols.remove("class_index")
+            assertTrue(search.call("inspect_dex", symbols.put("section", "strings")) { false }.has("error"))
+            symbols.remove("query")
+            assertTrue(search.call("inspect_dex", symbols.put("section", "fields")) { false }
+                .getJSONArray("items").length() >= 2)
+            assertTrue(search.call("inspect_dex", symbols.put("offset", 1000000)) { false }.has("error"))
             assertTrue(reader.call("inspect_dex", args.put("class_index", 1)) { false }.has("error"))
             assertTrue(reader.call("inspect_dex", args.put("class_index", -1)) { false }.has("error"))
             val fake = Fixture()
