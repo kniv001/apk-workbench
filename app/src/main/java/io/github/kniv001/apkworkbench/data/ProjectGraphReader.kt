@@ -12,6 +12,8 @@ internal class ProjectGraphReader(
     val ws: ReadWorkspace, val index: ProjectIndex, val cancelled: () -> Boolean = { false },
     allowed: (String) -> Boolean = { true },
     private val expanded: Set<String> = emptySet(),
+    private val focus: String? = null,
+    private val priority: Set<String> = expanded,
 ) {
     val graph = GraphBuilder(index)
     val layer = index.overlay
@@ -54,11 +56,26 @@ internal class ProjectGraphReader(
         return true
     }
 
+    private var window = 0
+    private var more = false
+    private val primary = mutableSetOf<String>()
+    private val support = mutableSetOf<ObjectKey>()
+    private val groups = mutableMapOf<Int, ObjectKey>()
+    private val selectedGroups = mutableSetOf<Int>()
+
+    private fun <T> slice(list: List<T>, size: Int): List<T> {
+        val start = minOf(window * size, list.size)
+        val end = minOf(start + size, list.size)
+        if (end < list.size) more = true
+        return list.subList(start, end)
+    }
+
     private fun select(limit: Int, matches: (String) -> Boolean): List<Entry> {
-        val list = files.values.filter { matches(it.ref.path) }
-        if (list.size > limit) graph.incomplete = true
-        return list.sortedWith(compareBy({ it.ref.path !in expanded }, { it.ref.path !in layer.paths }, { it.ref.path != MANIFEST_PATH }, { it.size }))
-            .take(limit)
+        val list = files.values.filter { matches(it.ref.path) }.sortedWith(
+            compareBy({ it.ref.path !in priority }, { it.ref.path !in layer.paths }, { it.ref.path != MANIFEST_PATH }, { it.size }, { it.ref.path }))
+        val page = slice(list, limit)
+        primary.addAll(page.map { it.ref.path })
+        return page
     }
 
     private fun bytes(entry: Entry, max: Int): ByteArray {
@@ -93,39 +110,43 @@ internal class ProjectGraphReader(
             }
         val key = graph.add(index.file(path), "$local/${path.removePrefix("apk/")}", path.substringAfterLast('/'),
             detail, edits.isNotEmpty(), alias = if (local == "native") "native/${path.substringAfterLast('/')}" else null)
-        if (key != null) roots[path] = key
+        if (key != null) {
+            roots[path] = key
+            if (path !in primary) support.add(key)
+        }
         return key
     }
 
-    fun read(): ProjectGraph {
+    fun read(number: Int = 0, resourceAnchor: String = ""): ProjectGraph {
+        require(number in 0..MAX_GRAPH_WINDOW && roots.isEmpty())
+        window = number
         ws.verifySnapshot(cancelled)
         layer.checkSource(ws, files.keys, cancelled)
-        for (path in layer.paths) file(path)
-        val dex = select(8, ::dexPath)
-        val libs = select(16, ::soPath)
-        val xml = select(64) { it.startsWith("apk/") && it.endsWith(".xml", true) }
-        (xml + dex + libs).forEach { file(it.ref.path) }
-        resources(xml)
+        fun xmlPath(path: String) = path.startsWith("apk/") && path.endsWith(".xml", true)
+        val dex = select(4, ::dexPath)
+        val libs = select(8, ::soPath)
+        val xml = select(48, ::xmlPath)
+        val other = select(128) { it != TABLE_PATH && !xmlPath(it) && !soPath(it) && !dexPath(it) }
+        if (window == 0) primary.add(TABLE_PATH)
+        (xml + dex + libs + other).forEach { file(it.ref.path) }
+        resources(xml, resourceAnchor)
         codeDependencies(dex.filter(::loadCode), libs.filter(::loadCode))
-        // Ordinary files remain addressable even if no optional factory is enabled.
-        if (files.size > 256) graph.incomplete = true
-        for (path in files.keys.take(256)) file(path)
         check()
-        val result = graph.build(deferred)
+        val result = graph.build(deferred, window, more, support)
         ws.verifySnapshot(cancelled)
         layer.verify()
         return result
     }
 
-    private fun resources(xml: List<Entry>) {
+    private fun resources(xml: List<Entry>, resourceAnchor: String) {
         var table = ResourceTable(emptyList())
         files[TABLE_PATH]?.let { entry ->
-            val root = file(TABLE_PATH) ?: return@let
+            file(TABLE_PATH) ?: return@let
             attempt {
                 val raw = bytes(entry, 12 * 1024 * 1024)
                 table = resourceTable(patchTable(raw, layer.at(TABLE_PATH)), ::check)
                 if (table.partial) graph.incomplete = true
-                resourceNodes(root, table)
+                resourceNodes(table, resourceAnchor)
             }
         }
         var remaining = 4 * 1024 * 1024
@@ -148,6 +169,7 @@ internal class ProjectGraphReader(
                 check()
                 for (attr in node.attributes) {
                     val id = table.reference(attr.value)
+                    if (id != null && id !in groups) resourceGroup(table, id)
                     val target = if (id != null) resourceName(id) else {
                         val rawName = attr.value.text ?: continue
                         if (!rawName.startsWith('@') || '/' !in rawName) continue
@@ -161,39 +183,73 @@ internal class ProjectGraphReader(
 
     private fun resourceName(id: Int) = (if (id ushr 24 == 1) "android:" else "") + "resource/" + id.hexId()
 
-    private fun resourceNodes(root: ObjectKey, table: ResourceTable) {
-        val edits = layer.at(TABLE_PATH).map { it.field }.toHashSet()
-        val changedIds = edits.map { it.substringBefore(' ') }.toSet()
-        val ids = table.byId.keys
-        if (ids.size > 1024) graph.incomplete = true
-        val selected = changedIds.mapNotNull { it.removePrefix("0x").toUIntOrNull(16)?.toInt() } + ids.take(1024)
-        var budget = 2048
-        for (id in selected.distinct()) {
+    private val edits by lazy { layer.at(TABLE_PATH).map { it.field }.toSet() }
+    private val changedIds by lazy { edits.map { it.substringBefore(' ') }.toSet() }
+
+    private fun resourceGroup(table: ResourceTable, id: Int): ObjectKey? {
+        groups[id]?.let { return it }
+        val rows = table.byId[id] ?: return null
+        val first = rows.first()
+        if (rows.any { it.key != first.key || it.owner != first.owner } || id ushr 24 == 1) {
+            graph.incomplete = true
+            return null
+        }
+        val changed = id.hexId() in changedIds
+        val summary = if (rows.size == 1) first.config.label + " · " + first.value.editText().take(100)
+            else "× ${rows.size}"
+        val group = graph.add(index.file(TABLE_PATH), resourceName(id), first.key,
+            first.owner.take(100) + "\n" + summary, changed, "res/${first.key}") ?: return null
+        groups[id] = group
+        if (id !in selectedGroups) support += group
+        if (id in selectedGroups) graph.contains(roots.getValue(TABLE_PATH), group)
+        return group
+    }
+
+    private fun resourceNodes(table: ResourceTable, resourceAnchor: String) {
+        // Move focused rows to the front *before* slicing. A pinned row must not reappear in a later page.
+        val local = focus?.let { ObjectName.parse(it)?.takeIf { n -> n.namespace == "base" }?.local }
+        val variantFocus = local?.startsWith("variant/") == true
+        val groupFocus = local?.takeUnless { variantFocus }?.let {
+            table.reference(ResourceValue(3, 0, "@" + it.removePrefix("resource/").removePrefix("res/")))
+        }
+        var ordered = table.entries
+        if (edits.isNotEmpty()) {
+            val (changed, rest) = ordered.partition { it.editKey() in edits }
+            ordered = changed + rest
+        }
+        if (variantFocus || groupFocus != null) {
+            val (pinned, rest) = ordered.partition {
+                if (variantFocus) it.variant == local || it.variantFamily == local else it.id == groupFocus
+            }
+            ordered = pinned + rest
+        }
+        val page = slice(ordered, 256)
+        selectedGroups.addAll(page.map { it.id })
+        if (window > 0) for (i in 0 until minOf(ordered.size, window * 256)) {
+            selectedGroups.remove(ordered[i].id)
+        }
+        // Keep the target of a reverse query resolvable even across an empty XML window.
+        groupFocus?.let { resourceGroup(table, it) }
+        if (resourceAnchor.isNotEmpty()) table.reference(ResourceValue(3, 0, "@$resourceAnchor"))?.let {
+            resourceGroup(table, it)
+        }
+        for (row in page) {
             check()
-            val rows = table.byId[id] ?: continue
-            val first = rows.first()
-            if (rows.any { it.key != first.key || it.owner != first.owner } || id ushr 24 == 1) {
-                graph.incomplete = true
-                continue
+            val obj = resourceGroup(table, row.id) ?: continue
+            val config = row.config.label + " #${row.offset}"
+            val value = row.value
+            val variant = graph.add(index.file(TABLE_PATH), row.variant, row.key + " · " + row.config.label,
+                "$config\n" + value.editText().take(240), row.editKey() in edits, row.variantFamily) ?: continue
+            graph.link(obj, Relation.VARIANT, variant.name.toString(), config, variant)
+            value.reference?.let {
+                resourceGroup(table, it)
+                graph.link(variant, Relation.ALIAS, resourceName(it), config)
             }
-            val changed = id.hexId() in changedIds
-            val variants = if (changed) rows.sortedBy { it.editKey() !in edits } else rows
-            val detail = variants.take(4).joinToString("\n") { it.config.label + " · " + it.value.editText().take(100) }
-            val obj = graph.add(index.file(TABLE_PATH), resourceName(id), first.key,
-                first.owner.take(100) + "\n" + detail, changed, "res/${first.key}") ?: continue
-            graph.contains(root, obj)
-            if (rows.size > 4) graph.incomplete = true
-            for (row in rows) {
-                if (--budget < 0) { graph.incomplete = true; return }
-                val config = row.config.label + " #${row.offset}"
-                val value = row.value
-                value.reference?.let { graph.link(obj, Relation.ALIAS, resourceName(it), config) }
-                if (value.type == -1) graph.incomplete = true
-                val path = value.text?.takeIf { it.startsWith("res/") && it.length <= 2048 } ?: continue
-                if (row.type == "string") continue
-                val target = file("apk/$path")
-                graph.link(obj, Relation.FILE, target?.name?.local ?: "file/$path", config, target)
-            }
+            if (value.type == -1) graph.incomplete = true
+            val path = value.text?.takeIf { it.startsWith("res/") && it.length <= 2048 } ?: continue
+            if (row.type == "string") continue
+            val target = file("apk/$path")
+            graph.link(variant, Relation.FILE, target?.name?.local ?: "file/$path", config, target)
         }
     }
 }

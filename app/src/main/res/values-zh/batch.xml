@@ -1,0 +1,15 @@
+<resources>
+    <string name="batch_title">批量提交</string>
+    <string name="batch_check">预检所选改动</string>
+    <string name="batch_review">确认整批改动</string>
+    <string name="batch_apply">合并为一个版本提交</string>
+    <string name="batch_hint">选择基于当前版本的草稿。撤销和恢复会应用到整批改动。</string>
+    <string name="batch_size">%1$d 项改动 · %2$d 个文件</string>
+    <string name="batch_conflict">同一字段、方法或文本文件只能选择一份草稿。</string>
+    <string name="batch_text">普通文本改动仅保存在工程中，不参与候选 APK 组装。</string>
+    <string name="graph_variant">资源变体</string>
+    <string name="graph_next">加载更多</string>
+    <string name="graph_window">继续扫描</string>
+    <string name="graph_previous">上一段</string>
+    <string name="graph_range">第 %1$d 段</string>
+</resources>

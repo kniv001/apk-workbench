@@ -34,6 +34,9 @@ private class EditPanel(val host: EditHost) {
     var version by mutableStateOf<Version?>(null)
     var comparing by mutableStateOf<Draft?>(null)
     var moving by mutableStateOf<Boolean?>(null)
+    var batching by mutableStateOf(false)
+    var checked by mutableStateOf(emptySet<Int>())
+    var approval by mutableStateOf<Review?>(null)
     var committed by mutableStateOf<Int?>(null)
 
     fun <T> run(action: () -> T, done: (T) -> Unit) {
@@ -56,6 +59,8 @@ private class EditPanel(val host: EditHost) {
     fun back(exit: () -> Unit) {
         when {
             busy -> return
+            approval != null -> approval = null
+            batching -> { batching = false; checked = emptySet() }
             comparing != null -> comparing = null
             version != null -> { version = null; moving = null }
             selection != null -> reload()
@@ -78,6 +83,7 @@ internal fun EditsScreen(host: EditHost, onClose: () -> Unit) {
         if (panel.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         when {
             book == null -> EditBar(stringResource(R.string.edit_hub), back)
+            panel.batching -> BatchPage(panel, book, back)
             version != null -> {
                 val redo = panel.moving
                 val action = if (redo == true) R.string.edit_redo else R.string.edit_undo
@@ -86,7 +92,8 @@ internal fun EditsScreen(host: EditHost, onClose: () -> Unit) {
                 val from = if (reverse) version.number else parent
                 val to = if (reverse) parent else version.number
                 EditBar(stringResource(R.string.edit_version, from, to), back)
-                ChangeView(version.draft, "V$from", "V$to", reverse = reverse)
+                if (version.changes.size == 1) ChangeView(version.draft, "V$from", "V$to", reverse = reverse)
+                else BatchSummary(version.changes, reverse)
                 if (redo != null) EditAction(action, !panel.busy, "confirmMove") {
                     panel.run({ host.editor.move(book.head, redo) }) {
                         panel.committed = null
@@ -114,7 +121,12 @@ internal fun EditsScreen(host: EditHost, onClose: () -> Unit) {
                 )
             }
             else -> {
-                EditBar(stringResource(R.string.edit_hub), back)
+                EditBar(stringResource(R.string.edit_hub), back) {
+                    if (book.drafts.size >= 2) TextButton(onClick = { panel.batching = true },
+                        enabled = !panel.busy, modifier = Modifier.testTag("batchOpen")) {
+                        Text(stringResource(R.string.batch_title))
+                    }
+                }
                 EditList(panel, book)
             }
         }
@@ -125,6 +137,7 @@ internal fun EditsScreen(host: EditHost, onClose: () -> Unit) {
 internal fun EditError(host: EditHost) {
     host.error?.let { issue ->
         val message = when (issue) {
+            EditIssue.CONFLICT -> R.string.batch_conflict
             EditIssue.METHOD -> R.string.method_unsupported
             EditIssue.INSTRUCTIONS -> R.string.method_syntax
             EditIssue.RESOURCE -> R.string.patch_invalid
@@ -205,9 +218,9 @@ private fun EditList(panel: EditPanel, book: EditBook) {
             val active = book.overlay.map { it.number }.toSet()
             items(book.versions.asReversed(), key = { "v" + it.number }) { version ->
                 val draft = version.draft
-                val status = if (draft.number in active) "  ·  " + stringResource(R.string.edit_current_copy) else ""
+                val status = if (version.changes.any { it.number in active }) "  ·  " + stringResource(R.string.edit_current_copy) else ""
                 EditRow(stringResource(R.string.edit_version, draft.base.version, version.number) + status,
-                    draft.caption, "version:" + version.number) {
+                    if (version.changes.size == 1) draft.caption else batchSize(version.changes), "version:" + version.number) {
                     if (!panel.busy) panel.version = version
                 }
             }
@@ -294,5 +307,81 @@ private fun EditAction(label: Int, enabled: Boolean, tag: String, onClick: () ->
     Button(onClick = onClick, enabled = enabled,
         modifier = Modifier.fillMaxWidth().padding(16.dp).testTag(tag)) {
         Text(stringResource(label))
+    }
+}
+
+@Composable
+private fun batchSize(items: List<Draft>) =
+    stringResource(R.string.batch_size, items.size, items.distinctBy { it.path }.size)
+
+@Composable
+private fun ColumnScope.BatchPage(panel: EditPanel, book: EditBook, back: () -> Unit) {
+    val ticket = panel.approval
+    if (ticket != null) {
+        EditBar(stringResource(R.string.batch_review), back)
+        BatchSummary(ticket.changes, false)
+        EditAction(R.string.batch_apply, !panel.busy, "batchCommit") {
+            panel.run({ panel.host.editor.commit(ticket) }) {
+                panel.committed = it.number
+                panel.approval = null
+                panel.checked = emptySet()
+                panel.batching = false
+                panel.reload()
+            }
+        }
+        return
+    }
+    val selected = book.drafts.filter { it.number in panel.checked }
+    val conflict = selected.distinctBy { it.path to it.field }.size != selected.size
+    EditBar(stringResource(R.string.batch_title), back)
+    Column(Modifier.padding(horizontal = 16.dp)) {
+        Text(batchSize(selected), style = MaterialTheme.typography.titleMedium)
+        Text(stringResource(if (conflict) R.string.batch_conflict else R.string.batch_hint),
+            color = if (conflict) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall)
+    }
+    LazyColumn(Modifier.weight(1f).testTag("batchList")) {
+        items(book.drafts.asReversed(), key = { it.number }) { draft ->
+            val checked = draft.number in panel.checked
+            val stale = draft.base != book.head
+            Row(Modifier.fillMaxWidth().testTag("batch:${draft.number}")
+                .clickable(enabled = !panel.busy && !stale) {
+                    panel.checked = if (checked) panel.checked - draft.number else panel.checked + draft.number
+                }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked, null, enabled = !stale)
+                Column(Modifier.padding(start = 12.dp)) {
+                    Text(draft.caption, style = MaterialTheme.typography.bodyMedium)
+                    Text(if (stale) stringResource(R.string.edit_stale) else draft.text,
+                        style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+    EditAction(R.string.batch_check, !panel.busy && selected.size >= 2 && !conflict, "batchPreflight") {
+        panel.run({ panel.host.editor.preflight(selected) }) { panel.approval = it }
+    }
+}
+
+@Composable
+private fun ColumnScope.BatchSummary(changes: List<Draft>, reverse: Boolean) {
+    Text(batchSize(changes), Modifier.padding(horizontal = 16.dp), color = selectionColor())
+    LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("batchSummary")) {
+        if (changes.any { it.field.isEmpty() }) item {
+            Text(stringResource(R.string.batch_text), Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
+        }
+        items(changes, key = { it.number }) { draft ->
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(draft.caption, style = MaterialTheme.typography.titleSmall)
+                SelectionContainer {
+                    Column {
+                        Text("− " + if (reverse) draft.text else draft.before,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("+ " + if (reverse) draft.before else draft.text, color = selectionColor())
+                    }
+                }
+            }
+            HorizontalDivider()
+        }
     }
 }

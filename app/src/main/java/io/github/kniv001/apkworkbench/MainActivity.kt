@@ -144,6 +144,7 @@ private fun Workbench(model: ProjectsModel) {
                 val pages = rememberSaveableStateHolder()
                 var page by rememberSaveable { mutableStateOf("chat") }
                 var graphPath by rememberSaveable { mutableStateOf<String?>(null) }
+                var graphAddress by rememberSaveable { mutableStateOf<String?>(null) }
                 var graphKey by rememberSaveable { mutableStateOf<String?>(null) }
                 var reveal by rememberSaveable { mutableStateOf<String?>(null) }
                 var scope by rememberSaveable { mutableStateOf<Area?>(null) }
@@ -152,6 +153,7 @@ private fun Workbench(model: ProjectsModel) {
                 fun locate(ref: IndexRef) {
                     if (index.accepts(ref)) {
                         if (ref.address != null) {
+                            graphAddress = ref.address
                             graphPath = ref.path
                             graphKey = ref.key
                             page = "graph"
@@ -184,7 +186,7 @@ private fun Workbench(model: ProjectsModel) {
                         page = "chat"
                     }
                 }
-                val jni = jniNavigation(workspace, index, state.view?.target?.takeIf { it.dexMember == null }, ::locate,
+                val jni = jniNavigation(workspace, index, state.view?.target?.takeIf { it.dexMember == null && it.address == null }, ::locate,
                     canCite = { refs -> book != null && (book.references + refs).distinct().size <= MAX_LINKS },
                     cite = { refs ->
                         if (book != null) {
@@ -200,14 +202,14 @@ private fun Workbench(model: ProjectsModel) {
                     when (page) {
                         "edits" -> EditsScreen(editHost) { page = "files" }
                         "graph" -> io.github.kniv001.apkworkbench.features.ObjectBrowser(
-                            workspace, index, graphKey, initialPath = graphPath, onBack = { page = "tree" },
+                            workspace, index, graphKey, initialPath = graphPath, initialAddress = graphAddress, onBack = { page = "tree" },
                             canCite = ::canCite, cite = ::cite,
                             open = { origin ->
                                 scope = null
                                 showAll = true
                                 page = "files"
                                 model.select(index.related(origin).single(), null, origin.dexClass,
-                                    origin.takeIf { it.dexMember != null || it.soSymbol != null })
+                                    origin.takeIf { it.dexMember != null || it.soSymbol != null || it.address != null })
                             },
                         )
                         "tree" -> StructureScreen(
@@ -220,7 +222,7 @@ private fun Workbench(model: ProjectsModel) {
                                 if (entry != null) model.select(entry, null)
                             },
                             canCite = ::canCite, onReference = ::cite, jni = jni,
-                            onGraph = { graphPath = null; graphKey = null; page = "graph" },
+                            onGraph = { graphAddress = null; graphPath = null; graphKey = null; page = "graph" },
                         )
                         "files" -> Column(Modifier.fillMaxSize()) {
                             val listing = remember(area) { index.listing(area) }
@@ -238,6 +240,8 @@ private fun Workbench(model: ProjectsModel) {
                             }
                             Box(Modifier.weight(1f)) {
                                 CompositionLocalProvider(
+                                    io.github.kniv001.apkworkbench.features.LocalResourceAddress provides
+                                        state.view?.target?.takeIf(index::accepts)?.address,
                                     LocalSmali provides model.smali,
                                     LocalDexLinks provides DexLinks(index, state.view?.target, ::canCite, ::cite),
                                     LocalFileDraft provides { page = "edits" }, LocalEditHost provides editHost, LocalJni provides jni,

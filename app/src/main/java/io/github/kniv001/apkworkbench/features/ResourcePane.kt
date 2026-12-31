@@ -24,11 +24,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
+internal val LocalResourceAddress = staticCompositionLocalOf<String?> { null }
+
 @Composable
 internal fun ResourcePane(
     workspace: ReadWorkspace, entry: Entry, locate: (Entry) -> Unit, onFailure: (Problem) -> Unit,
 ) {
-    key(entry.ref) { ResourceContent(workspace, entry, locate, onFailure) }
+    key(entry.ref, LocalResourceAddress.current) { ResourceContent(workspace, entry, locate, onFailure) }
 }
 
 @Composable
@@ -37,7 +39,10 @@ private fun ResourceContent(
 ) {
     val host = LocalEditHost.current
     var selected by rememberSaveable { mutableIntStateOf(0) }
-    var query by rememberSaveable { mutableStateOf("") }
+    val address = LocalResourceAddress.current.orEmpty()
+    var query by rememberSaveable {
+        mutableStateOf(if (address.startsWith("base:resource/")) address.substringAfter('/') else address)
+    }
     val xmlScroll = rememberLazyListState()
     val tableScroll = key(query) { rememberLazyListState() }
     var refresh by remember { mutableIntStateOf(0) }
@@ -242,11 +247,12 @@ private fun TableList(
     table: ResourceTable, trace: (Int, Int) -> Unit, query: String, setQuery: (String) -> Unit,
     scroll: LazyListState, edit: ((String) -> Unit)?,
 ) {
-    val rows by produceState(initialValue = table.entries, table, query) {
+    val rows by produceState(initialValue = if (query.isBlank()) table.entries else emptyList(), table, query) {
         val needle = query.trim()
         value = if (needle.isEmpty()) table.entries else withContext(Dispatchers.Default) {
             table.entries.filter { e ->
-                isActive && (e.key.contains(needle, true) || e.id.hexId().contains(needle, true) ||
+                if (needle.startsWith("base:variant/")) isActive && "base:" + e.variant == needle
+                else isActive && (e.key.contains(needle, true) || e.id.hexId().contains(needle, true) ||
                     e.value.text?.contains(needle, true) == true)
             }
         }

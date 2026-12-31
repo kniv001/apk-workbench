@@ -36,6 +36,7 @@ internal class WorkspaceContext(
         .put(JSONArray(index.scope.map { it.key }.sorted())).toString()
 
     private var graph: ProjectGraph? = null
+    private var graphQuery: GraphQuery? = null
 
     fun verify(cancelled: () -> Boolean) {
         source.verifySnapshot(cancelled)
@@ -153,13 +154,20 @@ internal class WorkspaceContext(
                 val query = args.opt("query") ?: index.scope.singleOrNull()?.address.orEmpty()
                 if (mode !is String || mode !in setOf("search", "changes", "outgoing", "incoming", "impact") ||
                     query !is String || query.length > 2112 || query.any { it.isISOControl() }) return invalid()
+                val request = GraphQuery(query, GraphMode.valueOf(mode.uppercase()), path)
+                val cursor = GraphCursor(index, request)
+                val (window, start) = if (args.has("cursor")) {
+                    if (args.has("offset")) return invalid()
+                    cursor.position(args.opt("cursor") as? String ?: return invalid()) ?: return invalid()
+                } else 0 to offset.toInt()
+                if (start > 8192) return invalid()
                 verify(cancelled)
                 val focus = path.ifEmpty { index.scope.singleOrNull()?.takeIf { it.address != null }?.path.orEmpty() }
-                val snapshot = graph?.takeUnless { focus in it.deferred }
+                val snapshot = graph?.takeIf { it.window == window && graphQuery == request }
                     ?: io.github.kniv001.apkworkbench.data.ProjectGraphReader(
-                    source, index, cancelled, ::symbolAllowed, setOf(focus),
-                ).read().also { graph = it }
-                snapshot.describe(index, query, mode, path, offset.toInt()) { reads += it }
+                        source, index, cancelled, ::symbolAllowed, setOf(focus), query,
+                    ).read(window).also { graphQuery = request; graph = it }
+                snapshot.describe(index, request, cursor, start) { reads += it }
             }
             "inspect_jni" -> {
                 if (!jniAvailable || !symbolAllowed(path)) return invalid()

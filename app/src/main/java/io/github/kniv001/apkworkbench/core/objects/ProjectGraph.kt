@@ -64,7 +64,7 @@ internal data class ObjectName(val namespace: String, val local: String) {
 }
 
 internal data class ObjectKey(val scope: EditScope, val name: ObjectName, val path: String)
-internal enum class Relation { CONTAINS, COMPONENT, ATTRIBUTE, ALIAS, FILE, CALL, READ, WRITE, JNI, NEEDED }
+internal enum class Relation { CONTAINS, VARIANT, COMPONENT, ATTRIBUTE, ALIAS, FILE, CALL, READ, WRITE, JNI, NEEDED }
 internal data class ProjectObject(
     val key: ObjectKey, val head: Head, val label: String, val detail: String, val changed: Boolean, val origin: IndexRef,
 ) {
@@ -79,6 +79,7 @@ internal data class Dependency(
 internal class ProjectGraph(
     val head: Head, val nodes: Map<ObjectKey, ProjectObject>, val edges: List<Dependency>,
     val incomplete: Boolean, val deferred: Set<String>, private val names: Map<ObjectName, Set<ObjectKey>>,
+    val window: Int, val more: Boolean, private val support: Set<ObjectKey>,
 ) {
     val outgoing = edges.groupBy { it.from }
     // Ownership belongs in the impact closure, but is not an extra use of a symbol.
@@ -90,10 +91,11 @@ internal class ProjectGraph(
         return matches.orEmpty().map(nodes::getValue)
     }
 
-    fun search(query: String, changes: Boolean = false): List<ProjectObject> {
+    fun search(query: String, changes: Boolean = false, includeAnchor: Boolean = false): List<ProjectObject> {
         val text = query.trim()
         val exact = if (text.isBlank()) emptyList() else resolve(text)
         return (exact.ifEmpty { nodes.values }).filter { obj ->
+            if (obj.key in support && (!includeAnchor || exact.isEmpty())) return@filter false
             (!changes || obj.changed) && (exact.isNotEmpty() || text.isEmpty() ||
                 obj.address.contains(text, true) || obj.label.contains(text, true) || obj.key.path.contains(text, true))
         }
@@ -163,11 +165,15 @@ internal class GraphBuilder(private val index: ProjectIndex) {
 
     fun contains(file: ObjectKey, child: ObjectKey) = link(file, Relation.CONTAINS, child.name.toString(), exact = child)
 
-    fun build(deferred: Set<String> = emptySet()): ProjectGraph {
+    fun build(
+        deferred: Set<String> = emptySet(), window: Int = 0, more: Boolean = false,
+        support: Set<ObjectKey> = emptySet(),
+    ): ProjectGraph {
         val edges = pending.map { edge ->
             val candidates = names[edge.target].orEmpty()
             if (edge.to != null) edge else edge.copy(to = candidates.singleOrNull(), ambiguous = candidates.size > 1)
         }
-        return ProjectGraph(index.overlay.head, objects.toMap(), edges, incomplete || deferred.isNotEmpty(), deferred.toSet(), names.mapValues { it.value.toSet() })
+        return ProjectGraph(index.overlay.head, objects.toMap(), edges, incomplete || more || window > 0 || deferred.isNotEmpty(),
+            deferred.toSet(), names.mapValues { it.value.toSet() }, window, more, support.toSet())
     }
 }

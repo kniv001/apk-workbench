@@ -85,4 +85,33 @@ class ProjectGraphTest {
         assertNull(ObjectName.parse("file/" + "x".repeat(2200)))
         assertTrue(builder.build().incomplete)
     }
+
+    @Test fun pagesKeepOrderAcrossRelationsAndRejectOtherScopes(): Unit = workspace().use { ws ->
+        val index = ProjectIndex(ws.snapshot)
+        val builder = GraphBuilder(index)
+        val a = builder.add(index.file("a.txt"), "file/a", "a")!!
+        val b = builder.add(index.file("b.txt"), "file/b", "b")!!
+        repeat(57) { builder.link(a, Relation.FILE, "file/b", it.toString(), b) }
+        val graph = builder.build()
+        for ((mode, address) in listOf(GraphMode.INCOMING to "file/b", GraphMode.OUTGOING to "file/a")) {
+            val request = GraphQuery(address, mode)
+            val seen = mutableListOf<Int>()
+            var start = 0
+            while (true) {
+                val page = graph.page(request, start, 12)
+                seen += page.rows.map { it.edge!!.evidence.toInt() }
+                start = page.next ?: break
+            }
+            assertEquals((0 until 57).toList(), seen)
+            val cursor = GraphCursor(index, request)
+            val token = cursor.token(1, 12)
+            assertEquals(1 to 12, cursor.position(token))
+            assertNull(cursor.position(token + "x"))
+            assertNull(GraphCursor(index, request.copy(text = "file/c")).position(token))
+            val narrow = ProjectIndex(ws.snapshot, listOf(index.file("a.txt")))
+            assertNull(GraphCursor(narrow, request).position(token))
+            assertThrows(IllegalArgumentException::class.java) { graph.page(request, -1, 10) }
+        }
+        assertEquals(1, graph.page(GraphQuery("file/b", GraphMode.IMPACT), 0, 20).total)
+    }
 }

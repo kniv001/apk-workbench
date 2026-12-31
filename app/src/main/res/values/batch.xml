@@ -1,0 +1,15 @@
+<resources>
+    <string name="batch_title">Batch commit</string>
+    <string name="batch_check">Preflight selected changes</string>
+    <string name="batch_review">Review batch</string>
+    <string name="batch_apply">Commit as one version</string>
+    <string name="batch_hint">Select drafts from the current version. Undo and redo affect the entire batch.</string>
+    <string name="batch_size">Changes (%1$d) · Files (%2$d)</string>
+    <string name="batch_conflict">Choose only one draft per field, method or text file.</string>
+    <string name="batch_text">Text changes stay in the workspace and are excluded from candidate APKs.</string>
+    <string name="graph_variant">Variant</string>
+    <string name="graph_next">Load more</string>
+    <string name="graph_window">Next</string>
+    <string name="graph_previous">Previous</string>
+    <string name="graph_range">Window %1$d</string>
+</resources>

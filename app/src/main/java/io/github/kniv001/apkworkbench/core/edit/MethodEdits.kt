@@ -132,7 +132,7 @@ private fun ZipFile.scratch(size: Int) = if (size > MEMORY_DEX) File(name).absol
 private data class Planned(val body: MethodPlan, val flags: Int)
 
 private fun plans(
-    data: ByteArray, fields: List<Draft>, peers: PeerMethods, selected: Draft? = null, prior: String? = null,
+    data: ByteArray, fields: List<Draft>, peers: PeerMethods, priors: Map<String, String?> = emptyMap(),
 ): Map<String, Planned> {
     val keys = fields.map { it.field }.toSet()
     requireMethod(fields.size == keys.size && fields.all { it.isMethod && it.path == fields.first().path })
@@ -140,8 +140,8 @@ private fun plans(
     return fields.associate { draft ->
         val leaf = baseline.getValue(draft.field)
         val plan = leaf.assemble(draft.text)
-        if (draft == selected) {
-            checkEdit(draft.before == (prior ?: leaf.text))
+        if (draft.field in priors) {
+            checkEdit(draft.before == (priors[draft.field] ?: leaf.text))
             checkEdit(plan.text != leaf.assemble(draft.before).text, EditIssue.UNCHANGED)
         }
         draft.field to Planned(plan, leaf.flags)
@@ -218,9 +218,9 @@ internal fun verifyMethods(source: ZipFile, output: ZipFile, path: String, field
         requireNotNull(expected.baseline).checkGraph(actual, folder)
     }
 
-private fun ZipFile.dryRun(draft: Draft, fields: List<Draft>, prior: String?): Pair<Expected, ByteArray> {
-    val old = methodBytes(draft.path)
-    val plan = plans(old, fields, PeerMethods(this, draft.path), draft, prior)
+private fun ZipFile.dryRun(path: String, fields: List<Draft>, priors: Map<String, String?>): Pair<Expected, ByteArray> {
+    val old = methodBytes(path)
+    val plan = plans(old, fields, PeerMethods(this, path), priors)
     val folder = scratch(old.size)
     // For large files preflight reopens the rewritten targets. Full graph checks run on every
     // independent candidate read, including before and after signing.
@@ -228,12 +228,12 @@ private fun ZipFile.dryRun(draft: Draft, fields: List<Draft>, prior: String?): P
     return Expected(old.copyOf(8), plan, before) to rewrite(old, plan, folder)
 }
 
-internal fun ZipFile.validateMethod(draft: Draft, next: List<Draft>, prior: String?) = poolCheck {
+internal fun ZipFile.validateMethods(path: String, next: List<Draft>, priors: Map<String, String?>) = poolCheck {
     requireMethod(!binaryXml(part("AndroidManifest.xml")).manifest().split)
-    val fields = next.filter { it.path == draft.path }
-    requireMethod(draft in fields)
-    val (expected, actual) = dryRun(draft, fields, prior)
-    expected.checkTargets(actual, PeerMethods(this, draft.path))
+    val fields = next.filter { it.path == path }
+    requireMethod(fields.map { it.field }.containsAll(priors.keys))
+    val (expected, actual) = dryRun(path, fields, priors)
+    expected.checkTargets(actual, PeerMethods(this, path))
     expected.baseline?.checkGraph(actual, scratch(actual.size))
     Unit
 }

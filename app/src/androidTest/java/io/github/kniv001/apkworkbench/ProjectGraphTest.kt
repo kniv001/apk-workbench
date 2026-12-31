@@ -328,4 +328,247 @@ class ProjectGraphTest {
             chat.close()
         }
     }
+
+    private fun stageBatch(ws: ReadWorkspace, editor: Editing): List<Draft> {
+        val doc = ResourceReader(ws) { false }.open(ws.snapshot.entries.single { it.ref.path == first })
+        val row = doc.table.entries.single { it.key == "dimen/notification_action_icon_size" }
+        val width = doc.xml!!.attributesByKey().values.single { it.name == "layout_width" && it.value.reference == row.id }
+        fun save(path: String, key: String, value: String): Draft {
+            val d = editor.resources.inspect(editor.load(), path, key).draft
+            return editor.checkpoint(d, value).drafts.last()
+        }
+        return listOf(save(TABLE_PATH, row.editKey()!!, "28dp"), save(first, width.editKey(doc.table)!!, "24dp"))
+    }
+
+    @Test fun failedSecondRowRollsBackEverythingAndRetrySurvivesReopen() = exercise { ws, db ->
+        val editor = Editing(ws, db)
+        val drafts = stageBatch(ws, editor)
+        val ticket = editor.preflight(drafts)
+        val request = GraphQuery(dimen, GraphMode.INCOMING)
+        val cursor = GraphCursor(index(ws, db), request).token(0, 1)
+        fun checkLayer(store: EditDatabase, applied: Boolean) {
+            val graph = ProjectGraphReader(ws, index(ws, store)).read()
+            val resource = graph.resolve(dimen).single()
+            assertEquals(applied, resource.changed)
+            assertTrue((if (applied) "28dp" else "32dp") in resource.detail)
+            val xml = graph.resolve("xml/res/layout/first.xml").single()
+            assertEquals(applied, xml.changed)
+            // Width and height originally share the ID. Only the width becomes a literal.
+            val refs = graph.incoming[resource.key].orEmpty().filter { it.from == xml.key }
+            assertEquals(if (applied) 1 else 2, refs.size)
+            assertTrue(refs.any { "layout_height" in it.evidence })
+            assertEquals(!applied, refs.any { "layout_width" in it.evidence })
+        }
+        db.writableDatabase.execSQL("""CREATE TEMP TRIGGER fail_second BEFORE INSERT ON deltas
+            WHEN NEW.slot > 128 BEGIN SELECT RAISE(ABORT, 'interrupted second item'); END""")
+        assertThrows(android.database.sqlite.SQLiteException::class.java) { editor.commit(ticket) }
+        assertEquals(Head(), editor.load().head)
+        assertEquals(drafts, editor.load().drafts)
+        assertNull(db.changes.value)
+        checkLayer(db, false)
+        assertEquals(0 to 1, GraphCursor(index(ws, db), request).position(cursor))
+        db.writableDatabase.execSQL("DROP TRIGGER fail_second")
+        val version = editor.commit(ticket)
+        assertEquals(Head(1, 1), db.changes.value!!.head)
+        val app = ui.activity.application
+        EditDatabase(app, db.databaseName!!).use { again ->
+            val reopened = Editing(ws, again)
+            assertEquals(version, reopened.commit(ticket))
+            assertEquals(drafts, reopened.load().overlay)
+            checkLayer(again, true)
+            val undo = reopened.move(reopened.load().head, false)
+            assertTrue(undo.overlay.isEmpty())
+            checkLayer(again, false)
+            // An undo returns to the same contents, with a new epoch.
+            assertNull(GraphCursor(index(ws, again), request).position(cursor))
+            assertEquals(drafts, reopened.move(undo.head, true).overlay)
+            checkLayer(again, true)
+            val report = reopened.candidate(reopened.load().head, db.candidates)
+            assertEquals(setOf("resources.arsc", first.drop(4)), report.changed.toSet())
+            db.candidates.resolve(reopened.load().scope.binding + ".apk").delete()
+        }
+    }
+
+    @Test fun combinedDexXmlAndTableCandidateIsIndependentlyVerified() = exercise { ws, db ->
+        if (!BuildConfig.DEX_BROWSER) return@exercise
+        val editor = Editing(ws, db)
+        val drafts = stageBatch(ws, editor)
+        val key = methodKey("Ldev/kniv001/workbench/linksprobe/Calculator;", "scale(I)I")
+        val method = editor.resources.inspect(editor.load(), "apk/classes2.dex", key).draft
+        val saved = editor.checkpoint(method, ".locals 1\nmul-int/lit8 v0, p0, 3\nreturn v0").drafts.last()
+        val version = editor.commit(editor.preflight(drafts + saved))
+        assertEquals(3, version.changes.size)
+        val book = editor.load()
+        val report = editor.candidate(book.head, db.candidates)
+        assertEquals(setOf("classes2.dex", "resources.arsc", first.drop(4)), report.changed.toSet())
+        val output = db.candidates.resolve(book.scope.binding + ".apk")
+        try {
+            ZipFile(output).use { zip ->
+                val raw = binaryXml(zip.part(first.drop(4)))
+                assertEquals("24dp", raw.attr("layout_width")!!.editText())
+                val table = resourceTable(zip.part("resources.arsc"))
+                assertEquals("28dp", table.entries.single { it.key == "dimen/notification_action_icon_size" }.value.editText())
+            }
+            assertTrue(editor.move(book.head, false).overlay.isEmpty())
+            assertEquals(3, editor.move(editor.load().head, true).overlay.size)
+        } finally { output.delete() }
+    }
+
+    @Test fun batchFromShelfThenWholeVersionUndoAndRedo() = exercise { ws, db ->
+        val editor = Editing(ws, db)
+        val drafts = stageBatch(ws, editor)
+        ui.runOnUiThread {
+            ui.activity.setContent {
+                MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme()) {
+                    val scope = androidx.compose.runtime.rememberCoroutineScope()
+                    val host = remember { EditHost(ws, db, scope, kotlinx.coroutines.sync.Mutex()) }
+                    Surface(Modifier.fillMaxSize().safeDrawingPadding()) { EditError(host); EditsScreen(host) {} }
+                }
+            }
+        }
+        node("batchOpen").performClick()
+        for (d in drafts) node("batch:${d.number}").performClick()
+        proof("batch")
+        node("batchPreflight").performClick()
+        node("batchSummary").assertIsDisplayed()
+        proof("review")
+        node("batchCommit").performClick()
+        node("version:1").assertExists()
+        assertEquals(drafts, editor.load().overlay)
+        node("undo").performClick()
+        node("batchSummary").assertIsDisplayed()
+        node("confirmMove").performClick()
+        node("draftList").assertIsDisplayed()
+        assertTrue(editor.load().overlay.isEmpty())
+        node("redo").performClick()
+        node("confirmMove").performClick()
+        node("draftList").assertIsDisplayed()
+        assertEquals(drafts, editor.load().overlay)
+    }
+
+    @Test fun exactDensityCitationsReturnToOneRowAndSurviveAddressLookup() = exercise { ws, db ->
+        val entry = ws.snapshot.entries.single { it.ref.path == TABLE_PATH }
+        val table = ResourceReader(ws) { false }.open(entry).table
+        val low = table.select(0x7f010000, 160, 35)
+        val high = table.select(low.id, 320, 35)
+        val editor = Editing(ws, db)
+        val proposal = editor.resources.inspect(editor.load(), TABLE_PATH, low.editKey()!!).draft
+        editor.commit(editor.preflight(editor.checkpoint(proposal, "res/green").drafts.last()))
+        val index = index(ws, db)
+        val graph = ProjectGraphReader(ws, index).read()
+        val a = graph.resolve("base:" + low.variant).single()
+        val b = graph.resolve(high.variantFamily).single()
+        assertNotEquals(a.address, b.address)
+        assertTrue(a.changed)
+        assertFalse(b.changed)
+        assertTrue(a.detail.contains("res/green"))
+        assertEquals("apk/res/green", graph.outgoing[a.key]!!.single().to!!.path)
+        val id = graph.resolve(low.id.hexId()).single()
+        assertEquals(2, graph.outgoing[id.key]!!.count { it.relation == Relation.VARIANT })
+        assertTrue(id.key in graph.impact(a.key))
+        val ref = index.objectRef(a)
+        val scoped = ProjectIndex(ws.snapshot, listOf(ref), index.overlay)
+        val data = WorkspaceContext(ws, scoped, "apk", WorkspaceGrant(WorkspaceAccess.FILES), emptyList())
+            .call("inspect_objects", JSONObject()) { false }
+        assertEquals(a.address, data.getJSONObject("object").getString("address"))
+        ui.runOnUiThread {
+            ui.activity.setContent {
+                MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme()) {
+                    var path by remember { mutableStateOf<String?>(null) }
+                    Surface(Modifier.fillMaxSize().safeDrawingPadding()) {
+                        if (path == null) ObjectBrowser(ws, index, ref.key, {}, index::accepts, {}, { path = it.address },
+                            ref.path, ref.address)
+                        else {
+                            val scope = androidx.compose.runtime.rememberCoroutineScope()
+                            val host = remember { EditHost(ws, db, scope, kotlinx.coroutines.sync.Mutex()) }
+                            CompositionLocalProvider(LocalResourceAddress provides path, LocalEditHost provides host) {
+                                ResourcePane(ws, entry, {}) { error(it.name) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        node("graphAddress").assertTextEquals(a.address)
+        proof("variant")
+        node("graphOrigin").performClick()
+        node("resourceSearch").assertTextContains(a.address)
+        val tag = "res:" + low.id.hexId()
+        node(tag).assertIsDisplayed()
+        ui.onAllNodesWithTag(tag).assertCountEquals(1)
+        proof("resource")
+    }
+
+    @Test fun graphCursorCrossesEmptyAndPopulatedWindowsWithoutDuplicatePositions() = exercise { base, _ ->
+        val table = base.snapshot.entries.single { it.ref.path == TABLE_PATH }
+        val files = mutableMapOf(TABLE_PATH to base.window(table.ref, 0, table.size.toInt()).bytes)
+        repeat(53) { i ->
+            files["apk/res/layout/n$i.xml"] = """<item width="@0x7f040000" />""".toByteArray()
+        }
+        repeat(140) { i -> files["note-$i.txt"] = byteArrayOf(1) }
+        ReadWorkspace.open(Project("pages", "pages"), MemorySource("pages", files)).use { ws ->
+            val index = ProjectIndex(ws.snapshot)
+            val ctx = WorkspaceContext(ws, index, "apk", WorkspaceGrant(WorkspaceAccess.FILES), emptyList())
+            fun gather(query: String, mode: String): List<String> {
+                val args = JSONObject().put("mode", mode).put("query", query)
+                val found = mutableListOf<String>()
+                var pages = 0
+                while (true) {
+                    val data = ctx.call("inspect_objects", args) { false }
+                    assertFalse(data.toString(), data.has("error"))
+                    val rows = data.getJSONArray("items")
+                    assertTrue(rows.length() <= 12 && ++pages <= 30)
+                    for (i in 0 until rows.length()) found.add(rows.getJSONObject(i).getString("path"))
+                    if (!data.has("next_cursor")) break
+                    args.put("cursor", data.getString("next_cursor"))
+                }
+                val bad = args.put("query", "different")
+                assertTrue(ctx.call("inspect_objects", bad) { false }.has("error"))
+                android.util.Log.i("AW.Graph", "pages=$pages mode=$mode positions=${found.size}")
+                return found
+            }
+            assertEquals(listOf(TABLE_PATH), gather(dimen, "search"))
+            assertEquals(listOf(TABLE_PATH), gather(dimen, "outgoing"))
+            val incoming = gather(dimen, "incoming")
+            assertEquals(53, incoming.size)
+            assertEquals(53, incoming.distinct().size)
+            val all = gather("note-", "search")
+            assertEquals(140, all.size)
+            assertEquals(140, all.distinct().size)
+            val second = ProjectGraphReader(ws, index).read(1)
+            val tail = second.search("note-").last()
+            assertEquals(listOf(tail.key.path), gather(tail.address, "search"))
+            ui.runOnUiThread {
+                ui.activity.setContent {
+                    MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme()) {
+                        Surface(Modifier.fillMaxSize().safeDrawingPadding()) {
+                            ObjectBrowser(ws, index, null, {}, index::accepts, {}, {})
+                        }
+                    }
+                }
+            }
+            val id = "base:resource/0x7f040000"
+            node("graphQuery").performTextReplacement(id)
+            node("graphNode:$id").performClick()
+            node("graphTab:1").performClick()
+            node("graphTab:1").assertTextContains("48", substring = true)
+            node("graphDetail").performScrollToNode(hasTestTag("graphMore"))
+            node("graphMore").performClick()
+            node("graphDetail").performScrollToNode(hasTestTag("graphNextWindow"))
+            node("graphNextWindow").performClick()
+            node("graphPrevWindow").assertIsEnabled()
+            node("graphTab:1").assertTextContains("5", substring = true)
+            proof("links")
+            node("graphBack").performClick()
+            node("graphNextWindow").assertIsEnabled()
+            node("graphQuery").performTextReplacement("note-")
+            node("graphRows").performScrollToNode(hasTestTag("graphMore"))
+            node("graphMore").performClick()
+            node("graphNextWindow").performClick()
+            node("graphPrevWindow").assertIsEnabled()
+            node("graphRows").performScrollToNode(hasTestTag("graphNode:" + tail.address))
+            node("graphNode:" + tail.address).assertIsDisplayed()
+            proof("page")
+        }
+    }
 }

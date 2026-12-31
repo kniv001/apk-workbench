@@ -176,4 +176,40 @@ class TextEditsTest {
         assertEquals(TextDelta(1, "a\r\n", "a\n"), textDelta("a\r\nb", "a\nb"))
         assertEquals(TextDelta(1, "b", ""), textDelta("b", ""))
     }
+
+    @Test fun batchBindsEveryRevisionAndRejectsDuplicateTargets() {
+        val a = make("A")
+        val b = make("B", "b.txt")
+        val same = make("other A")
+        rejected { edits.preflight(emptyList()) }
+        rejected(EditIssue.CONFLICT) { edits.preflight(listOf(a, same)) }
+        val old = edits.preflight(listOf(a, b))
+        val newer = edits.checkpoint(b, "B2").drafts.single { it.number == b.number }
+        rejected { edits.commit(old) }
+        assertEquals(Head(), edits.load().head)
+        assertEquals(3, edits.load().drafts.size)
+        val ticket = edits.preflight(listOf(a, newer))
+        val v = edits.commit(ticket)
+        assertEquals(listOf(a, newer), v.changes)
+        assertEquals(v, edits.commit(ticket))
+        rejected { edits.commit(ticket.copy(additional = emptyList())) }
+        assertEquals(listOf(same), edits.load().drafts)
+        assertEquals(Head(1, 1), edits.load().head)
+        assertEquals("B2", edits.begin("b.txt").before)
+        edits.move(Head(1, 1), false)
+        assertEquals("32dp", edits.begin("a.txt").before)
+        assertEquals("other", edits.begin("b.txt").before)
+        edits.move(Head(0, 2), true)
+        assertEquals("A", edits.begin("a.txt").before)
+        assertEquals("B2", edits.begin("b.txt").before)
+        edits.commit(edits.preflight(make("A3")))
+        assertEquals(listOf("A3", "B2"), edits.load().overlay.map { it.text })
+        edits.move(edits.load().head, false)
+        edits.move(edits.load().head, false)
+        edits.commit(edits.preflight(make("fork")))
+        assertEquals("other", edits.begin("b.txt").before)
+        assertNull(edits.load().redo)
+        assertEquals(v, edits.commit(ticket))
+        assertEquals("fork", edits.begin("a.txt").before)
+    }
 }

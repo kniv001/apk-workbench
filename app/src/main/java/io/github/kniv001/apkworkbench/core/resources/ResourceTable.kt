@@ -22,6 +22,9 @@ internal data class ResourceEntry(
     val config: Config, val value: ResourceValue, val offset: Int = 0,
 ) {
     val key get() = "$type/$name"
+    // Unknown qualifiers may share a display label. Only the snapshot-local offset disambiguates them.
+    val variantFamily get() = "variant/${id.hexId()}/d${config.dpi}-v${config.sdk}" + if (config.other) "-other" else ""
+    val variant get() = "$variantFamily#$offset"
 }
 
 internal class ResourceTable(val entries: List<ResourceEntry>, val partial: Boolean = false) {

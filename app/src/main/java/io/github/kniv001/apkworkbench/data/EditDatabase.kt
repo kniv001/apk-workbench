@@ -58,7 +58,11 @@ internal class EditDatabase(context: Context, name: String? = "edits.db") :
 
     private fun EditBook.rows() = buildMap {
         for (draft in drafts) put(-draft.number, encode(draft))
-        for (version in versions) put(version.number, encode(version.draft, version.review.request))
+        // Keep slot 1..128 byte-for-byte compatible. Additional rows share the
+        // request and live in separate bands, below the CursorWindow row limit.
+        for (version in versions) version.changes.forEachIndexed { index, draft ->
+            put(version.number + index * MAX_VERSIONS, encode(draft, version.review.request))
+        }
     }
 
     private fun seal(book: EditBook, rows: Map<Int, String>): String {
@@ -85,14 +89,14 @@ internal class EditDatabase(context: Context, name: String? = "edits.db") :
         val rows = mutableMapOf<Int, String>()
         db.rawQuery("SELECT slot,payload FROM deltas WHERE binding=? ORDER BY slot", key).use {
             while (it.moveToNext()) {
-                checkEdit(rows.size < MAX_DRAFTS + MAX_VERSIONS, EditIssue.DAMAGED)
+                checkEdit(rows.size < MAX_DRAFTS + MAX_COMMITTED_ITEMS, EditIssue.DAMAGED)
                 rows[it.getInt(0)] = it.getString(1)
             }
         }
         checkEdit(expected == seal(header, rows), EditIssue.DAMAGED)
         val drafts = mutableListOf<Draft>()
         val versions = mutableListOf<Version>()
-        for ((slot, payload) in rows) {
+        for ((slot, payload) in rows.toSortedMap()) {
             val row = JSONArray(payload)
             val d = Draft(scope, row.getInt(0), row.getInt(1), Head(row.getInt(2), row.getLong(3)),
                 row.getString(4), row.getString(5), row.getString(6), row.getString(7), row.optString(9, ""))
@@ -100,7 +104,18 @@ internal class EditDatabase(context: Context, name: String? = "edits.db") :
                 checkEdit(slot == -d.number, EditIssue.DAMAGED)
                 drafts.add(d)
             } else {
-                versions.add(Version(slot, Review(d, row.getString(8))))
+                checkEdit(slot in 1..MAX_VERSIONS * MAX_DRAFTS, EditIssue.DAMAGED)
+                val item = (slot - 1) / MAX_VERSIONS
+                val version = (slot - 1) % MAX_VERSIONS
+                val request = row.getString(8)
+                if (item == 0) {
+                    checkEdit(version == versions.size, EditIssue.DAMAGED)
+                    versions.add(Version(slot, Review(d, request)))
+                } else {
+                    val prior = versions.getOrNull(version) ?: throw EditFailure(EditIssue.DAMAGED)
+                    checkEdit(prior.review.request == request && prior.changes.size == item, EditIssue.DAMAGED)
+                    versions[version] = prior.copy(review = prior.review.copy(additional = prior.review.additional + d))
+                }
             }
         }
         return header.copy(drafts = drafts.asReversed(), versions = versions).also { it.verify() }

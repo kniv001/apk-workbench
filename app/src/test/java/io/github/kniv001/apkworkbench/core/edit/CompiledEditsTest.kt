@@ -122,4 +122,25 @@ class CompiledEditsTest {
         assertThrows(Exception::class.java) { candidate(load().head, dir.root) }
         assertArrayEquals(saved, valid.readBytes())
     }
+
+    @Test fun combinedTableAndXmlPreflightVerifiesEveryTargetAndNeverPublishesHalf() = runEdit { apk ->
+        val a = stage(TABLE_FILE, size, "28dp")
+        val bad = stage(xml, width, "not a dimension")
+        assertEquals(EditIssue.RESOURCE, assertThrows(EditFailure::class.java) { preflight(listOf(a, bad)) }.issue)
+        assertTrue(load().versions.isEmpty())
+        assertEquals(listOf(a, bad), load().drafts)
+        val b = checkpoint(bad, "24dp").drafts.last()
+        val height = ZipFile(apk).use {
+            binaryXml(it.part(xml.drop(4))).attributes.single { attr -> attr.name == "layout_height" }.editKey(baseline)!!
+        }
+        val c = stage(xml, height, "26dp")
+        val ticket = preflight(listOf(b, c, a))
+        assertEquals(3, commit(ticket).changes.size)
+        assertEquals(listOf("24dp", "26dp", "28dp", "28dp"), values(output()))
+        move(load().head, false)
+        assertTrue(load().overlay.isEmpty())
+        move(load().head, true)
+        assertEquals(listOf("24dp", "26dp", "28dp", "28dp"), values(output()))
+        assertEquals(List(4) { "32dp" }, values(apk))
+    }
 }

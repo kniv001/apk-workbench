@@ -82,6 +82,20 @@ internal class ResourceSet(private val archive: ZipFile, private val changes: Li
             hits, choices, resolved, incomplete)
     }
 
+    /** Compare selected fields independently, even if another change touches the same entry. */
+    fun values(path: String, keys: Set<String>): Map<String, ResourceValue> {
+        val result = mutableMapOf<String, ResourceValue>()
+        fun accept(key: String?, value: ResourceValue) {
+            if (key != null && key in keys) requireResource(result.put(key, value) == null)
+        }
+        if (path == TABLE_FILE) table.entries.forEach { accept(it.editKey(), it.value) }
+        else binaryXml(bytes(path)).walk { node ->
+            for (attr in node.attributes) accept(attr.editKey(table), attr.value)
+        }
+        requireResource(result.keys == keys)
+        return result
+    }
+
     fun checkImage(edit: Draft) {
         if (edit.path != TABLE_FILE) return
         val row = table.entries.singleOrNull { it.editKey() == edit.field } ?: throw EditFailure(EditIssue.RESOURCE)
@@ -96,7 +110,7 @@ internal class ResourceSet(private val archive: ZipFile, private val changes: Li
 internal class CompiledEdits(private val ws: ReadWorkspace) {
     // Cache a single successful dry run, never a DEX. Source SHA, parent, draft and overlay
     // must all match after reopening the source. Candidate verification never consumes this cache.
-    private data class DryRun(val draft: Draft, val overlay: List<Draft>)
+    private data class DryRun(val drafts: List<Draft>, val overlay: List<Draft>)
     @Volatile private var lastCheck: DryRun? = null
 
     private fun <T> source(block: (File, String) -> T): T {
@@ -131,33 +145,43 @@ internal class CompiledEdits(private val ws: ReadWorkspace) {
         }
     }
 
-    fun validate(book: EditBook, draft: Draft) {
-        val request = if (draft.isMethod) DryRun(draft, book.compiled) else null
+    fun validate(book: EditBook, drafts: List<Draft>) {
+        val request = if (drafts.any { it.isMethod }) DryRun(drafts, book.compiled) else null
         val cached = lastCheck
         lastCheck = null
         if (request != null && cached == request) {
-            checkSource(draft.origin)
+            checkSource(drafts.first().origin)
             return
         }
-        validateFresh(book, draft)
+        validateFresh(book, drafts)
         lastCheck = request
     }
 
-    private fun validateFresh(book: EditBook, draft: Draft) = source { original, sha ->
-        checkEdit(draft.origin == sha && book.compiled.all { it.origin == sha }, EditIssue.SOURCE)
-        checkEdit(draft.text != draft.before, EditIssue.UNCHANGED)
+    /** One immutable archive and one combined overlay, irrespective of selection order. */
+    private fun validateFresh(book: EditBook, drafts: List<Draft>) = source { original, sha ->
+        val previous = book.compiled
+        checkEdit(drafts.all { it.origin == sha } && previous.all { it.origin == sha }, EditIssue.SOURCE)
+        val selected = drafts.map { it.path to it.field }.toSet()
+        val pending = previous.filterNot { (it.path to it.field) in selected } + drafts
         ZipFile(original).use { archive ->
-            val pending = book.compiled.filterNot { it.path == draft.path && it.field == draft.field } + draft
-            if (draft.isMethod) {
-                archive.validateMethod(draft, pending, book.latest(draft.path, draft.field)?.text)
-                return@use
+            val before by lazy { ResourceSet(archive, previous) }
+            val after by lazy { ResourceSet(archive, pending) }
+            for ((path, group) in drafts.groupBy { it.path }) {
+                if (group.first().isMethod) {
+                    checkEdit(group.all { it.isMethod }, EditIssue.CONFLICT)
+                    val priors = group.associate { it.field to book.latest(path, it.field)?.text }
+                    archive.validateMethods(path, pending, priors)
+                } else {
+                    val keys = group.map { it.field }.toSet()
+                    val old = before.values(path, keys)
+                    val changed = after.values(path, keys)
+                    for (draft in group) {
+                        checkEdit(old.getValue(draft.field).editText() == draft.before)
+                        checkEdit(changed[draft.field] != old[draft.field], EditIssue.UNCHANGED)
+                        after.checkImage(draft)
+                    }
+                }
             }
-            val existing = ResourceSet(archive, book.compiled)
-            val info = existing.field(book, draft.path, draft.field, sha)
-            checkEdit(info.draft.before == draft.before)
-            val candidate = ResourceSet(archive, pending)
-            candidate.checkImage(draft)
-            checkEdit(!candidate.bytes(draft.path).contentEquals(existing.bytes(draft.path)), EditIssue.UNCHANGED)
         }
     }
 
