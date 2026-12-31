@@ -16,6 +16,10 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.kniv001.apkworkbench.core.apk.*
+import io.github.kniv001.apkworkbench.core.dex.DexCatalog
+import io.github.kniv001.apkworkbench.core.dex.DexCursor
+import io.github.kniv001.apkworkbench.core.dex.DexMemberId
+import io.github.kniv001.apkworkbench.core.objects.ProjectIndex
 import io.github.kniv001.apkworkbench.core.dex.DexReader
 import io.github.kniv001.apkworkbench.core.dex.DexIndex
 import io.github.kniv001.apkworkbench.core.dex.search
@@ -150,6 +154,29 @@ class SmaliTest {
             }
             val ids = scan(DexIndex.METHOD, "calc0(I)I", 1336)
             scan(DexIndex.STRING, "Payload1335;", 1)
+            val catalog = DexCatalog(input.ws, ProjectIndex(input.ws.snapshot).dexFiles)
+            assertEquals(3, catalog.files.size)
+            val start = System.nanoTime()
+            var cursor: DexCursor? = DexCursor()
+            var pages = 0
+            val bytes = input.ws.stats().bytesRead
+            val hits = mutableListOf<Pair<String, Int>>()
+            while (cursor != null) {
+                val page = catalog.page(DexIndex.METHOD, "Payload1335;->calc0(I)I", cursor)
+                assertFalse(page.unavailable)
+                assertEquals(0, page.batch.skipped)
+                page.batch.hits.mapTo(hits) { page.entry.ref.path to it.id }
+                pages++
+                cursor = page.next
+            }
+            assertEquals(listOf(input.entry.ref.path to ids.last()), hits)
+            val found = System.nanoTime()
+            val target = catalog.resolve(input.entry, DexMemberId(true, ids.last())).unique!!
+            assertEquals(input.entry, target.entry)
+            assertEquals(ids.last(), target.member!!.index)
+            log.appendText("multiFiles=${catalog.files.size} pages=$pages last=${ids.last()} " +
+                "scanUs=${(found - start) / 1000} resolveUs=${(System.nanoTime() - found) / 1000} " +
+                "window=${input.ws.stats().bytesRead - bytes}\n")
             show(input, tasks, null)
             node("dexMethods").performClick()
             node("dexSearch").performTextReplacement("calc0(I)I")

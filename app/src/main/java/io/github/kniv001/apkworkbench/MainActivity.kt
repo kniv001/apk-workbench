@@ -27,6 +27,8 @@ import io.github.kniv001.apkworkbench.core.objects.*
 import io.github.kniv001.apkworkbench.features.ChatScreen
 import io.github.kniv001.apkworkbench.features.LocalJni
 import io.github.kniv001.apkworkbench.features.LocalSmali
+import io.github.kniv001.apkworkbench.features.LocalDexLinks
+import io.github.kniv001.apkworkbench.features.DexLinks
 import io.github.kniv001.apkworkbench.features.jniNavigation
 import io.github.kniv001.apkworkbench.features.EditsScreen
 import io.github.kniv001.apkworkbench.features.LocalFileDraft
@@ -144,7 +146,7 @@ private fun Workbench(model: ProjectsModel) {
                             scope = null
                             showAll = true
                             page = "files"
-                            model.select(index.related(ref).single(), null, jni = ref.takeIf { it.soSymbol != null })
+                            model.select(index.related(ref).single(), null, target = ref.takeIf { it.soSymbol != null })
                             return
                         }
                         if (ref.dexClass != null) {
@@ -152,7 +154,7 @@ private fun Workbench(model: ProjectsModel) {
                             showAll = true
                             page = "files"
                             model.select(index.related(ref).single(), io.github.kniv001.apkworkbench.features.Viewer.DEX, ref.dexClass,
-                                ref.takeIf { it.dexMethod != null })
+                                ref.takeIf { it.dexMethod != null || it.dexMember != null })
                             return
                         }
                         reveal = ref.key
@@ -167,7 +169,7 @@ private fun Workbench(model: ProjectsModel) {
                         page = "chat"
                     }
                 }
-                val jni = jniNavigation(workspace, index, state.view?.jni, ::locate,
+                val jni = jniNavigation(workspace, index, state.view?.target?.takeIf { it.dexMember == null }, ::locate,
                     canCite = { refs -> book != null && (book.references + refs).distinct().size <= MAX_LINKS },
                     cite = { refs ->
                         if (book != null) {
@@ -210,6 +212,7 @@ private fun Workbench(model: ProjectsModel) {
                             Box(Modifier.weight(1f)) {
                                 CompositionLocalProvider(
                                     LocalSmali provides model.smali,
+                                    LocalDexLinks provides DexLinks(index, state.view?.target, ::canCite, ::cite),
                                     LocalFileDraft provides { page = "edits" }, LocalEditHost provides editHost, LocalJni provides jni,
                                 ) {
                                     WorkspaceScreen(

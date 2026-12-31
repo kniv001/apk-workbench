@@ -17,6 +17,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--flow", action="store_true", help="Build the branch and invoke sample")
+    mode.add_argument("--links", action="store_true", help="Build cross-DEX method and field references")
     mode.add_argument("--dispatch", action="store_true", help="Build the three-DEX switch and catch sample")
     mode.add_argument("--large", type=int, metavar="CLASSES", help="Add 1..5000 payload classes to classes2.dex")
     parser.add_argument("--profile", choices=("strings", "code", "annotations", "mixed"), default="strings",
@@ -31,6 +32,8 @@ def main():
         parser.error("--stored requires --large")
     flow = args.flow
     prefix = "large" if args.large else "dispatch" if args.dispatch else "flow" if flow else "method"
+    if args.links:
+        prefix = "links"
     if args.profile != "strings":
         prefix = args.profile
     package = f"dev.kniv001.workbench.{prefix}probe"
@@ -115,6 +118,18 @@ public class Worker {
     }
     public static long copy(long n) { return n; }
     public static double ratio(double n) { return n; }
+"""
+        if args.links:
+            classes.append("Worker")
+            (work / "Worker.java").write_text(f"package {package};" + """
+public class Worker {
+    public static int VALUE = 5;
+    public static int scale(int n) { return n * 2; }
+    public static long scale(long n) { return n * 3; }
+}""", encoding="utf-8")
+            methods += """
+    public static int linked() { return Worker.scale(Worker.VALUE); }
+    public static int scale(int n) { return n + 1; }
 """
         (work / "Calculator.java").write_text(f"package {package};" + """
 public class Calculator {

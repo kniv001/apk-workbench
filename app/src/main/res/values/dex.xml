@@ -36,5 +36,12 @@
     <string name="smali_unavailable">No Smali preview for this method. See the code units in method details.</string>
     <string name="dex_scan">Scanned %1$d/%2$d · Matches %3$d · Skipped %4$d</string>
     <string name="dex_find_symbol">Search classes, names or signatures</string>
-    <string name="dex_reference_only">Reference only. No matching declaration in this DEX.</string>
+    <string name="dex_reference_only">No matching declaration in the visible DEX files.</string>
+    <string name="dex_scope_current">Current DEX ▾</string>
+    <string name="dex_scope_all">All DEX (%1$d) ▾</string>
+    <string name="dex_scope_hint">Enter a search term to find results across DEX files.</string>
+    <string name="dex_multi_progress">DEX %1$d/%2$d · Hits %3$d · Unreadable %4$d · Skipped %5$d</string>
+    <string name="dex_resolving">Locating declaration…</string>
+    <string name="dex_ambiguous">Multiple definitions · Check the source</string>
+    <string name="dex_incomplete">Incomplete scan · Unconfirmed candidates</string>
 </resources>

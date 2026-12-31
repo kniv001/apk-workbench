@@ -102,10 +102,14 @@ internal fun DexPane(
     }
     var table by rememberSaveable { mutableStateOf(DexIndex.CLASS) }
     var query by rememberSaveable { mutableStateOf("") }
-    var target by remember(ws, entry) { mutableStateOf<MemberId?>(null) }
+    val catalog = rememberDexCatalog(ws)
+    var all by rememberSaveable(entry.ref.path) { mutableStateOf(false) }
+    val multi = if (all && catalog.files.size > 1) catalog else null
+    val cited = LocalDexLinks.current?.target?.takeIf { it.path == entry.ref.path }
+    var target by remember(ws, entry, cited) { mutableStateOf(cited?.dexMember) }
     val filter = query.trim()
-    val results = remember(ws, entry, table, filter) { DexResults() }
-    val scroll = key(ws, entry, table, filter) { rememberLazyListState() }
+    val results = remember(ws, entry, table, filter, multi) { DexResults() }
+    val scroll = key(ws, entry, table, filter, multi) { rememberLazyListState() }
     Column(Modifier.fillMaxSize().testTag("dexBrowser")) {
         if (owner != null) {
             DexMembers(ws, entry, owner, target, { select(null) }, openWith, onFailure)
@@ -118,6 +122,11 @@ internal fun DexPane(
             }
             Spacer(Modifier.width(12.dp))
             Note(stringResource(R.string.dex_counts, header.types))
+            Spacer(Modifier.weight(1f))
+            if (catalog.files.size > 1) TextButton(onClick = { all = !all }, modifier = Modifier.testTag("dexScope")) {
+                Text(if (multi == null) stringResource(R.string.dex_scope_current)
+                    else stringResource(R.string.dex_scope_all, catalog.files.size))
+            }
         }
         Row(Modifier.fillMaxWidth()) {
             for (tab in DexIndex.entries) {
@@ -132,7 +141,7 @@ internal fun DexPane(
                 }, horizontalAlignment = Alignment.CenterHorizontally) {
                     val color = if (tab == table) selectionColor() else MaterialTheme.colorScheme.onSurfaceVariant
                     Text(stringResource(title), style = MaterialTheme.typography.labelLarge, color = color)
-                    Text(tab.size(header).toString(), style = MaterialTheme.typography.labelSmall, color = color)
+                    if (multi == null) Text(tab.size(header).toString(), style = MaterialTheme.typography.labelSmall, color = color)
                     Spacer(Modifier.height(5.dp))
                     if (tab == table) HorizontalDivider(thickness = 2.dp, color = color)
                     else Spacer(Modifier.height(2.dp))
@@ -144,8 +153,12 @@ internal fun DexPane(
             DexIndex.STRING -> R.string.dex_find_string
             else -> R.string.dex_find_symbol
         }) { query = it }
+        if (multi != null && filter.isEmpty()) {
+            Box(Modifier.padding(16.dp)) { Note(stringResource(R.string.dex_scope_hint)) }
+            return@Column
+        }
         key(results) {
-            DexList(ws, entry, table, filter, results, scroll, table.size(header), { cls, id ->
+            DexList(ws, entry, table, filter, results, scroll, table.size(header), multi, { cls, id ->
                 target = id
                 select(cls)
             }, openWith, onFailure)
@@ -153,23 +166,29 @@ internal fun DexPane(
     }
 }
 
-private data class MemberId(val method: Boolean, val index: Int)
-private data class LocatedSymbol(val owner: Int?, val text: String)
-private data class DexPage(val start: Int, val rows: List<Pair<Int, DexHit?>>)
+private data class DexRowItem(val entry: Entry, val id: Int, val hit: DexHit?)
+private data class DexPage(val start: Int, val rows: List<DexRowItem>)
 
 @Composable
 private fun DexList(
-    ws: ReadWorkspace, entry: Entry, table: DexIndex, filter: String, results: DexResults, scroll: LazyListState, total: Int,
-    select: (Int, MemberId?) -> Unit, openWith: () -> Unit, onFailure: (Problem) -> Unit,
+    ws: ReadWorkspace, entry: Entry, table: DexIndex, filter: String, results: DexResults, scroll: LazyListState, total: Int, multi: DexCatalog?,
+    select: (Int, DexMemberId?) -> Unit, openWith: () -> Unit, onFailure: (Problem) -> Unit,
 ) {
     val page by remember(scroll) { derivedStateOf { scroll.firstVisibleItemIndex / 32 } }
     val searching = filter.isNotEmpty()
     val count = if (searching) results.count else total
-    val pending = searching && results.next < total
+    val cursor = results.cursor
+    val pending = searching && if (multi == null) results.next < total else cursor != null
     if (pending && count < (page + 2) * 32) {
-        var ready by remember { mutableStateOf(results.next > 0) }
+        var ready by remember { mutableStateOf(results.next > 0 || results.count > 0) }
         LaunchedEffect(Unit) { if (!ready) { delay(220); ready = true } }
-        if (ready) {
+        if (ready && multi != null && cursor != null) {
+            val batch = loadDex(ws, entry, cursor, onFailure) { cancelled ->
+                multi.page(table, filter, cursor, cancelled = cancelled)
+            }
+            if (batch.error != null) return DexStatus(batch.error, openWith)
+            LaunchedEffect(batch) { batch.result?.let { results.append(cursor, it) } }
+        } else if (ready) {
             val offset = results.next
             val batch = loadDex(ws, entry, offset, onFailure) { search(table, filter, offset) }
             if (batch.error != null) return DexStatus(batch.error, openWith)
@@ -177,9 +196,11 @@ private fun DexList(
         }
         LinearProgressIndicator(Modifier.fillMaxWidth())
     }
-    if (searching && (pending || results.skipped > 0)) {
+    if (searching && (pending || results.skipped > 0 || multi != null)) {
         Box(Modifier.padding(horizontal = 16.dp).testTag("dexProgress")) {
-            Note(stringResource(R.string.dex_scan, results.next, total, count, results.skipped))
+            if (multi == null) Note(stringResource(R.string.dex_scan, results.next, total, count, results.skipped))
+            else Note(stringResource(R.string.dex_multi_progress, cursor?.file ?: multi.files.size,
+                multi.files.size, count, results.unavailable, results.skipped))
         }
     }
     if (count == 0) {
@@ -191,34 +212,42 @@ private fun DexList(
     var previous by remember { mutableStateOf<DexPage?>(null) }
     // Copy only the visible range on the UI thread. Appending a batch cannot mutate an active request.
     val window = remember(start, end) {
-        (start until end).map { pos -> if (searching) results.lookup(pos) else pos to null }
+        (start until end).map { pos ->
+            val (id, hit) = if (searching) results.lookup(pos) else pos to null
+            DexRowItem(multi?.files?.get(results.fileAt(pos)) ?: entry, id, hit)
+        }
     }
     val result = loadDex(ws, entry, start to end, onFailure) { cancelled ->
         var reader = this
-        val rows = window.map { (id, cached) ->
+        var currentFile = entry
+        val rows = window.map { (file, id, cached) ->
+            if (currentFile != file && cached == null) {
+                reader = DexReader(ws, file, cancelled)
+                currentFile = file
+            }
             val hit = cached ?: try {
                 reader.indexHit(table, id, filter)
             } catch (e: DexFailure) {
                 if (e.reason == DexProblem.LIMIT && !e.recordOnly) {
-                    reader = DexReader(ws, entry, cancelled)
+                    reader = DexReader(ws, file, cancelled)
                     try { reader.indexHit(table, id, filter) } catch (_: DexFailure) { null }
                 } else null
             }
-            id to hit
+            DexRowItem(file, id, hit)
         }
         DexPage(start, rows)
     }
     if (result.error != null) return DexStatus(result.error, openWith)
     val data = result.result
     LaunchedEffect(data) { if (data != null) previous = data }
-    var preview by remember { mutableStateOf<Int?>(null) }
+    var preview by remember { mutableStateOf<DexRowItem?>(null) }
     LazyColumn(Modifier.fillMaxSize().testTag(if (searching) "dexMatches" else "dexRows"), state = scroll) {
         items(count) { pos ->
             val active = data ?: previous
             val row = active?.rows?.getOrNull(pos - active.start)
-            val hit = row?.second
+            val hit = row?.hit
             if (row == null) Spacer(Modifier.height(54.dp))
-            else if (hit == null) Box(Modifier.padding(16.dp)) { Note("#${row.first} · " + stringResource(R.string.dex_invalid)) }
+            else if (hit == null) Box(Modifier.padding(16.dp)) { Note("#${row.id} · " + stringResource(R.string.dex_invalid)) }
             else {
                 val value = hit.text
                 val owner = value.substringBefore("->", "").removePrefix("L").removeSuffix(";").replace('/', '.')
@@ -232,34 +261,36 @@ private fun DexList(
                     DexIndex.STRING -> ""
                     else -> owner.substringBeforeLast('.', "")
                 }
-                DexRow(title, "#${hit.id}  $sub", "dexRow:" + hit.id) {
-                    if (table == DexIndex.CLASS) select(hit.id, null) else preview = hit.id
+                val path = if (multi == null) "" else "${row.entry.ref.path} · "
+                val tag = if (multi == null) "dexRow:${hit.id}" else "dexRow:${row.entry.ref.path}:${hit.id}"
+                DexRow(title, "$path#${hit.id}  $sub", tag) {
+                    if (table == DexIndex.CLASS && entry == row.entry) select(hit.id, null) else preview = row
                 }
             }
         }
     }
-    preview?.let { id ->
-        val info = loadDex(ws, entry, id, onFailure) {
-            val text = indexText(table, id)
-            LocatedSymbol(if (table == DexIndex.STRING) null else declaringClass(table, id), text)
-        }
-        val location = info.result
-        val cls = location?.owner
-        if (cls != null) {
-            LaunchedEffect(cls, id) {
-                preview = null
-                select(cls, MemberId(table == DexIndex.METHOD, id))
+    preview?.let { row ->
+        val file = row.entry
+        val id = row.id
+        val close = { preview = null }
+        when (table) {
+            DexIndex.CLASS -> DexJump(ws, file, onFailure, close, direct = DexAddress(file, id))
+            DexIndex.STRING -> {
+                val info = loadDex(ws, file, id, onFailure) { string(id) }
+                DexPopup("${file.ref.path.substringAfterLast('/')} #$id", info.result, info.error, openWith, close = close)
             }
-        } else {
-            val extra = if (table == DexIndex.STRING) "" else "\n\n" + stringResource(R.string.dex_reference_only)
-            DexPopup("#$id", location?.let { it.text + extra }, info.error, openWith) { preview = null }
+            else -> DexJump(ws, file, onFailure, close, id = DexMemberId(table == DexIndex.METHOD, id),
+                current = entry, onLocal = {
+                    preview = null
+                    select(it.owner, it.member)
+                })
         }
     }
 }
 
 @Composable
-private fun DexMembers(
-    ws: ReadWorkspace, entry: Entry, index: Int, focus: MemberId?, back: () -> Unit, openWith: () -> Unit, onFailure: (Problem) -> Unit,
+internal fun DexMembers(
+    ws: ReadWorkspace, entry: Entry, index: Int, focus: DexMemberId?, back: () -> Unit, openWith: () -> Unit, onFailure: (Problem) -> Unit,
 ) {
     val host = LocalEditHost.current?.takeIf { ws.indexedSource is ApkSource && isMethodDex(entry.ref.path) }
     val inbox = LocalFileDraft.current
@@ -346,7 +377,7 @@ private fun DexMembers(
             "\n" + saved.text + "\n\n" + stringResource(R.string.method_original) + "\n" else ""
         DexPopup("#" + member.index, body.result?.let {
             item.owner.descriptor + "->" + member.signature + "\n\n" + display + "access_flags 0x" + member.access.toString(16) + "\n" + it
-        }, body.error, openWith, onSmali = if (tasks != null && member.codeOffset != 0) ({
+        }, body.error, openWith, address = DexAddress(entry, index, DexMemberId(member.method, member.index)), onSmali = if (tasks != null && member.codeOffset != 0) ({
             selected = null
             preview = member
         }) else null, onEdit = if (host != null && body.result != null && member.codeOffset != 0 &&
@@ -366,9 +397,16 @@ private fun DexMembers(
 
 @Composable
 private fun DexPopup(title: String, text: String?, error: DexProblem?, openWith: () -> Unit,
-    onJni: (() -> Unit)? = null, onEdit: (() -> Unit)? = null, onSmali: (() -> Unit)? = null, close: () -> Unit,
+    address: DexAddress? = null, onJni: (() -> Unit)? = null, onEdit: (() -> Unit)? = null, onSmali: (() -> Unit)? = null, close: () -> Unit,
 ) {
-    AlertDialog(onDismissRequest = close, title = { Text(title) }, text = {
+    AlertDialog(onDismissRequest = close, title = {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val name = address?.entry?.ref?.path?.substringAfterLast('/')
+            Text(if (name == null) title else "$name · $title", Modifier.weight(1f),
+                style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (address != null) MemberCitation(address)
+        }
+    }, text = {
         if (text == null) DexStatus(error) { close(); openWith() }
         else SelectionContainer {
             Text(text, Modifier.verticalScroll(rememberScrollState()), fontFamily = FontFamily.Monospace)
@@ -384,5 +422,5 @@ private fun DexPopup(title: String, text: String?, error: DexProblem?, openWith:
         if (onJni != null) TextButton(onClick = onJni, modifier = Modifier.testTag("dexJni")) {
             Text(stringResource(R.string.jni_link))
         }
-    }, confirmButton = { TextButton(onClick = close) { Text(stringResource(R.string.close)) } })
+    }, confirmButton = { TextButton(onClick = close, modifier = Modifier.testTag("dexPopupClose")) { Text(stringResource(R.string.close)) } })
 }

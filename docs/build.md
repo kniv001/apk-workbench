@@ -47,15 +47,28 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ### DEX 索引搜索
 
-- 在当前 DEX 的「类」「字符串」「方法」「字段」之间切换。输入最多 128 个字符，按忽略大小写的子串匹配。类名可按包名搜索，方法和字段可按成员名、类型描述符或完整签名搜索，例如 `score(I)I`。搜索对象是当前导入版本的原始索引。未提交草稿和方法指令正文不在搜索范围。
+- 默认在当前 DEX 的「类」「字符串」「方法」「字段」之间切换。输入最多 128 个字符，按忽略大小写的子串匹配。类名可按包名搜索，方法和字段可按成员名、类型描述符或完整签名搜索，例如 `score(I)I`。搜索对象是当前导入版本的原始索引。未提交草稿和方法指令正文不在搜索范围。
 - 每批最多扫描 512 个物理 ID，返回最多 48 项。游标是所选表的下一个物理位置。命中稀疏时自动续查，结果多时随滚动追加。进度显示已查、命中和跳过数量。切换标签、文件或关键字会取消之前的读取。坏记录单独跳过，读取预算耗尽时换新读取器从该条继续。
 - 搜索只读索引及其引用的名字和原型。保留当前查询的数字 ID，每 1,024 项分配一次，最近 160 条预览各最多 384 个 UTF-16 单元。长字符串展示匹配附近的内容，点击后读取完整支持范围内的字符串。纯 ASCII 长串可在复用缓冲区内匹配，遇到其他编码回到 MUTF-8 解码器。
-- 点击方法或字段后定位本 DEX 的声明，按成员种类和 ID 区分重载与同号字段，找不到本地声明时提示仅有引用。返回时保留筛选和滚动位置。只在明确打开 Smali 或启动预生成时写入 Smali 缓存。
-- 要复现大文件搜索，用下文随机访问脚本中的样本将 `access-stored-mixed.apk` 或 `access-compressed-mixed.apk` 复制至调试版缓存的 `access-probe.apk`，使用同一组 `$serial`、`$pkg` 变量运行以下命令。测试记录静态索引扫描用时和增量读取量，另验证跳转第 609 条命中、查看 Smali、返回和快速改词。
+- 点击方法或字段后在可见 DEX 中定位声明，核对类描述符、种类和完整签名。返回时保留筛选和滚动位置。只在明确打开 Smali 或启动预生成时写入 Smali 缓存。
+- 要复现大文件搜索，用下文随机访问脚本中的样本将 `access-stored-mixed.apk` 或 `access-compressed-mixed.apk` 复制至调试版缓存的 `access-probe.apk`，使用同一组 `$serial`、`$pkg` 变量运行以下命令。测试记录静态索引扫描用时和增量读取量，验证跳转第 609 条命中、查看 Smali、返回和快速改词。单文件扫描后，复用当前缓存，跨三个 DEX 查找 `Payload1335;->calc0(I)I`。`scanUs` 和 `resolveUs` 分别记录跨文件扫描和声明核对耗时，`window` 为两者合计的工作区窗口增量字节。
 
 ```powershell
 adb -s $serial shell am instrument -w -e dexSearchUi true -e class "$pkg.SmaliTest#largeDexSearchAndRestoreScroll" "$pkg.test/androidx.test.runner.AndroidJUnitRunner"
 adb -s $serial exec-out run-as $pkg cat cache/dex-search.txt
+```
+
+### 跨 DEX 搜索和声明跳转
+
+- 多文件项目中，点「当前 DEX」切到「全部 DEX」，输入关键词。四个标签共用按文件和物理 ID 续查的游标。结果显示路径和文件内编号。同一符号可能出现在多个文件中，点击任意一条都按所属类和签名重新查声明。坏文件和坏记录分别计数。
+- Smali 里的方法调用、字段读写行可点。查看目标后关闭可回到调用处。最多连续进入 6 层。方法匹配参数和返回类型，字段匹配字段类型。类中无直接声明时只沿明确的父类链检查，构造方法不继承。接口顺序、虚调用实际分派和运行时加载的类超出静态索引范围。
+- 一次定位最多查 32 个可见文件、16 层父类和 64 次类查询，最多列 32 个候选。重复定义时列候选，文件损坏、范围超限或继承关系无法确认时提示检查不完整。只有扫描完整且结果唯一时自动进入。此处是浏览预算，写回仍按编辑器的限制执行。
+- 在声明或 Smali 里点「引用」，会话会记录文件、类序号、成员种类和文件内编号。离线可问「查找方法 Worker;->scale(I)I」或「搜索字段 VALUE:I」，最多查 8 页、定位 4 项，点来源可回到成员。会话引用限定文件范围，只引用调用文件时，其他文件里的声明不可见。
+- 在线工具 `inspect_dex` 沿用「只读文件」授权。跨文件查询省略 `path`，传 `query` 和 `file_index=0`。默认查类，`section=methods` 或 `fields` 查成员。续页同时使用 `next_file_index` 和 `next_offset`，空页也可能有后续。定位仅传 `path`、`section`、`resolve_id`。结果含状态和最多 4 条声明的文件、类序号与编号。只有 `FOUND` 表示范围内唯一，另有 `MISSING`、`AMBIGUOUS`、`PARTIAL`。
+- 用 `python scripts/method_fixture.py --links` 重建自有三 DEX 样本 `links-probe.apk`。安装调试版及测试包后运行以下用例。它会挂载样本、点击搜索结果和 Smali 指令、验证会话引用及重复声明，不调用外部模型。
+
+```powershell
+adb -s $serial shell am instrument -w -e class "$pkg.CrossDexNavigationTest" "$pkg.test/androidx.test.runner.AndroidJUnitRunner"
 ```
 
 ### Smali 方法预览与后台缓存

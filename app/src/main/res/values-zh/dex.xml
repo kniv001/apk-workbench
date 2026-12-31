@@ -36,5 +36,12 @@
     <string name="smali_unavailable">此方法暂不支持 Smali 预览，可在方法详情查看代码单元。</string>
     <string name="dex_scan">已查 %1$d/%2$d · 命中 %3$d · 跳过 %4$d</string>
     <string name="dex_find_symbol">搜索类名、成员名或签名</string>
-    <string name="dex_reference_only">此 DEX 中只有引用，未找到对应声明。</string>
+    <string name="dex_reference_only">可见 DEX 中未找到对应声明。</string>
+    <string name="dex_scope_current">当前 DEX ▾</string>
+    <string name="dex_scope_all">全部 DEX (%1$d) ▾</string>
+    <string name="dex_scope_hint">输入关键词，在全部 DEX 中搜索。</string>
+    <string name="dex_multi_progress">已查 %1$d/%2$d 份 · 命中 %3$d · 未读 %4$d · 跳过 %5$d</string>
+    <string name="dex_resolving">正在定位声明…</string>
+    <string name="dex_ambiguous">归属不唯一，请核对候选来源</string>
+    <string name="dex_incomplete">扫描不完整，以下候选尚未确认</string>
 </resources>

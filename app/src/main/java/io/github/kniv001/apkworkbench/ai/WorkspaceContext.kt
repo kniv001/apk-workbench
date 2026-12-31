@@ -1,6 +1,7 @@
 package io.github.kniv001.apkworkbench.ai
 
 import io.github.kniv001.apkworkbench.core.objects.*
+import io.github.kniv001.apkworkbench.core.dex.*
 import io.github.kniv001.apkworkbench.core.session.ReplyState
 import io.github.kniv001.apkworkbench.core.session.Turn
 import io.github.kniv001.apkworkbench.core.workspace.*
@@ -26,11 +27,11 @@ internal class WorkspaceContext(
     private val groups = linkedSetOf<IndexRef>()
     val evidence get() = ((reads + matches + groups) - index.scope.toSet()).take(MAX_LINKS)
     val allowRead = grant.access == WorkspaceAccess.FILES
-    private fun jniAllowed(path: String) = path.length <= 512 && !privateFile(path)
+    private fun symbolAllowed(path: String) = path.length <= 512 && !privateFile(path)
     val jniAvailable get() = allowRead && index.jniAvailable &&
-        index.dexFiles.any { jniAllowed(it.ref.path) } && index.soFiles.any { jniAllowed(it.ref.path) }
+        index.dexFiles.any { symbolAllowed(it.ref.path) } && index.soFiles.any { symbolAllowed(it.ref.path) }
     val soAvailable get() = allowRead && index.soFiles.isNotEmpty()
-    val dexAvailable get() = allowRead && index.dexFiles.isNotEmpty()
+    val dexAvailable get() = allowRead && index.dexFiles.any { symbolAllowed(it.ref.path) }
     val sessionScope = JSONArray().put(grant.id).put(source.snapshot.id.revision)
         .put(JSONArray(index.scope.map { it.key }.sorted())).toString()
 
@@ -81,7 +82,10 @@ internal class WorkspaceContext(
             val row = JSONObject().put("area", ref.area.name)
             ref.path?.let { row.put("path", it.shortened(512)).put("bytes", files.getValue(it).size) }
             if (dexAvailable && ref.dexClass != null) row.put("class_index", ref.dexClass)
-            if (jniAvailable && ref.path != null && jniAllowed(ref.path)) {
+            if (dexAvailable) ref.dexMember?.let {
+                row.put("section", if (it.method) "methods" else "fields").put("member_id", it.index)
+            }
+            if (jniAvailable && ref.path != null && symbolAllowed(ref.path)) {
                 ref.dexMethod?.let { row.put("method_id", it) }
                 ref.soSymbol?.let { row.put("export", it) }
             }
@@ -128,11 +132,11 @@ internal class WorkspaceContext(
                 page(found, offset.toInt(), 24, cite = true)
             }
             "inspect_jni" -> {
-                if (!jniAvailable || !jniAllowed(path)) return invalid()
+                if (!jniAvailable || !symbolAllowed(path)) return invalid()
                 if (path.isNotEmpty() && files[path]?.let { it in index.dexFiles || it in index.soFiles } != true) return invalid()
                 val query = args.opt("query") ?: ""
                 if (query !is String || query.length > 128) return invalid()
-                inspectJni(source, index, path, query, offset.toInt(), cancelled, ::jniAllowed) { reads += it }
+                inspectJni(source, index, path, query, offset.toInt(), cancelled, ::symbolAllowed) { reads += it }
             }
             "inspect_so" -> {
                 if (!soAvailable || privateFile(path) || path.length > 512) return invalid()
@@ -154,7 +158,7 @@ internal class WorkspaceContext(
             }
             "inspect_dex" -> {
                 if (!dexAvailable || privateFile(path) || path.length > 512) return invalid()
-                val entry = files[path]?.takeIf { it in index.dexFiles } ?: return invalid()
+                val entry = files[path]?.takeIf { it in index.dexFiles }
                 val owner = if (args.has("class_index")) {
                     val value = number("class_index", -1)
                     if (value !in 0L..65535L) return invalid()
@@ -165,6 +169,32 @@ internal class WorkspaceContext(
                 val section = if (args.has("section")) args.opt("section") as? String ?: return invalid() else null
                 if (section != null && (owner != null || section !in setOf("methods", "fields"))) return invalid()
                 try {
+                    if (args.has("file_index") || args.has("resolve_id")) {
+                        val catalog = DexCatalog(source, index.dexFiles.filter { symbolAllowed(it.ref.path) })
+                        if (args.has("file_index")) {
+                            val fileIndex = number("file_index", -1)
+                            if (fileIndex !in 0L until catalog.files.size.toLong() || owner != null ||
+                                args.has("resolve_id") || args.has("path") || query.isBlank()) return invalid()
+                            val table = when (section) {
+                                "methods" -> DexIndex.METHOD
+                                "fields" -> DexIndex.FIELD
+                                null -> DexIndex.CLASS
+                                else -> return invalid()
+                            }
+                            return searchDexFiles(catalog, table, query, DexCursor(fileIndex.toInt(), offset.toInt()), cancelled) {
+                                matches += index.file(it.ref.path)
+                            }
+                        }
+                        val id = number("resolve_id", -1)
+                        if (entry == null || id !in 0L..65535L || section == null || query.isNotEmpty() ||
+                            args.has("offset") || owner != null) return invalid()
+                        val resolved = resolveDexMember(catalog, entry, DexMemberId(section == "methods", id.toInt()), cancelled) {
+                            reads += index.member(it)
+                        }
+                        reads += index.file(path)
+                        return resolved
+                    }
+                    if (entry == null) return invalid()
                     val data = inspectDex(source, entry, owner, query, offset.toInt(), cancelled, section)
                     reads += index.file(path).copy(dexClass = owner)
                     data

@@ -228,6 +228,10 @@ internal fun ReferenceStrip(
                             null, Modifier.size(15.dp), colors.onSurfaceVariant)
                         Spacer(Modifier.width(6.dp))
                         Text(ref.soSymbol?.let { "SO · " + it.removePrefix("Java_") }
+                            ?: ref.dexMember?.let {
+                                stringResource(if (it.method) R.string.dex_method else R.string.dex_field) +
+                                    " #" + it.index + " · " + ref.path?.substringAfterLast('/')
+                            }
                             ?: ref.dexMethod?.let { "JNI #$it · " + ref.path?.substringAfterLast('/') }
                             ?: ref.dexClass?.let { "#" + it + " · " + ref.path?.substringAfterLast('/') }
                             ?: ref.path?.let { "./$it" } ?: ref.area.label(), Modifier.widthIn(max = 170.dp),
