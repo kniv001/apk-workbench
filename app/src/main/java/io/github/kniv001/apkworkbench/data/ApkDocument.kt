@@ -9,6 +9,8 @@ import android.os.Process
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.system.Os
+import android.system.OsConstants
+import java.io.FileInputStream
 import io.github.kniv001.apkworkbench.core.apk.ApkHandle
 import io.github.kniv001.apkworkbench.core.workspace.Problem
 import io.github.kniv001.apkworkbench.core.workspace.WorkspaceException
@@ -43,14 +45,21 @@ internal class ApkDocument(private val context: Context, private val uri: Uri) {
             } catch (error: IOException) {
                 throw WorkspaceException(Problem.NOT_SEEKABLE, error)
             }
-            val stamp = "${stat.st_dev}:${stat.st_ino}:${stat.st_mtime}:${stat.st_ctime}"
-            val precision = if (Build.VERSION.SDK_INT >= 27) {
-                ":${stat.st_mtim.tv_nsec}:${stat.st_ctim.tv_nsec}"
-            } else ""
-            return ApkHandle(input, stamp + precision)
+            return stampedHandle(input, stat)
         } catch (error: Exception) {
             input.close()
             throw error
         }
     }
+}
+
+/** A descriptor without sub-second change times cannot attest a prior read. */
+internal fun stampedHandle(input: FileInputStream, stat: android.system.StructStat = Os.fstat(input.fd)): ApkHandle {
+    val stamp = "${stat.st_dev}:${stat.st_ino}:${stat.st_mtime}:${stat.st_ctime}"
+    val precision = if (Build.VERSION.SDK_INT >= 27) {
+        ":${stat.st_mtim.tv_nsec}:${stat.st_ctim.tv_nsec}"
+    } else ""
+    val precise = Build.VERSION.SDK_INT >= 27 && OsConstants.S_ISREG(stat.st_mode) &&
+        stat.st_ino != 0L && stat.st_ctim.tv_nsec != 0L && stat.st_mtim.tv_nsec != 0L
+    return ApkHandle(input, stamp + precision, precise)
 }

@@ -13,6 +13,7 @@ import io.github.kniv001.apkworkbench.core.resources.*
 import io.github.kniv001.apkworkbench.core.workspace.*
 import io.github.kniv001.apkworkbench.data.*
 import java.io.File
+import java.io.RandomAccessFile
 import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.Assert.*
 import org.junit.Test
@@ -31,8 +32,10 @@ class IncrementalGraphTest {
     private val project = Project("impact", "apk:impact", "8d409779-20fc-4846-b640-52bafaa18a57")
     private val file get() = ApkSource.dependencyCache(cache)
 
-    private fun mounted(apk: File, block: (ReadWorkspace, ApkSource) -> Unit) {
-        val source = ApkSource.mount(project.sourceKey, { ApkHandle(apk.inputStream(), "probe") },
+    private fun mounted(apk: File, stamped: Boolean = false, block: (ReadWorkspace, ApkSource) -> Unit) {
+        val source = ApkSource.mount(project.sourceKey, {
+            if (stamped) stampedHandle(apk.inputStream()) else ApkHandle(apk.inputStream(), "probe")
+        },
             cache, project.id) { false }
         ReadWorkspace.browse(project, source, ApkSource.LIMITS).workspace.use { block(it, source) }
     }
@@ -62,7 +65,10 @@ class IncrementalGraphTest {
         }
     }
 
-    private fun measure(ws: ReadWorkspace, source: ApkSource, db: EditDatabase, phase: String) {
+    private fun measure(
+        ws: ReadWorkspace, source: ApkSource, db: EditDatabase, phase: String,
+        live: Boolean = false, reuse: Boolean = true, precise: Boolean = false,
+    ): ProjectGraph {
         val memory = args.getString("sampleMemory") == "true"
         val before = source.stats()
         val delivered = ws.stats().bytesRead
@@ -88,7 +94,7 @@ class IncrementalGraphTest {
         val start = System.nanoTime()
         val elapsed: Long
         try {
-            reader = ProjectGraphReader(ws, ProjectIndex(ws.snapshot, overlay = db.overlay(ws.snapshot.id)), expanded = extra)
+            reader = ProjectGraphReader(ws, ProjectIndex(ws.snapshot, overlay = db.overlay(ws.snapshot.id)), expanded = extra, reuse = reuse)
             graph = reader.readAcross()
             impact = graph.traverse(graph.resolve(dimen).single().key, false).steps.size
             elapsed = (System.nanoTime() - start) / 1000
@@ -99,11 +105,37 @@ class IncrementalGraphTest {
         sample()
         val stats = source.stats()
         val m = reader.parts.metrics
-        Log.i("AW.Index", "phase=$phase mem=$memory us=$elapsed hit=${m.hits} rebuilt=${m.rebuilt.size} written=${m.written} " +
+        Log.i(if (live) "AW.Join" else "AW.Index", "phase=$phase mem=$memory us=$elapsed hit=${m.hits} rebuilt=${m.rebuilt.size} written=${m.written} " +
             "read=${ws.stats().bytesRead - delivered} archive=${stats.archiveBytes - before.archiveBytes} inflated=${stats.inflatedBytes - before.inflatedBytes} " +
+            "reuse=$reuse strong=$precise live=${m.liveHit} replay=${m.replayed} bound=${graph.reusedEdges} kept=${graph.retainedHops} " +
             "heap=$baseHeap..$topHeap pss=$basePss..$topPss samples=$samples nodes=${graph.nodes.size} edges=${graph.edges.size} impact=$impact")
         assertFalse(m.unavailable)
         assertEquals(m.rebuilt.size, m.written)
+        if (live) {
+            val changed = phase in setOf("changed", "redo", "recheck", "remount")
+            checkImpact(graph, changed)
+            assertEquals(reuse && phase in setOf("repeat", "draft"), m.liveHit)
+            if (m.liveHit) {
+                assertTrue(m.rebuilt.isEmpty())
+                assertEquals(0, m.hits)
+                assertEquals(delivered, ws.stats().bytesRead)
+            }
+            if (phase in setOf("changed", "value")) {
+                assertEquals(setOf(if (phase == "value") TABLE_PATH else first), m.rebuilt)
+                if (reuse) assertTrue(graph.reusedEdges >= graph.edges.size - 6)
+                if (large && reuse && phase == "changed") assertTrue(m.replayed >= 720)
+                if (phase == "value") {
+                    assertTrue("28dp" in graph.resolve(dimen).single().detail)
+                    if (reuse) assertEquals(impact, graph.retainedHops)
+                }
+            }
+            if (changed || phase == "value") {
+                val bytes = stats.archiveBytes - before.archiveBytes
+                val mustRead = !precise || !reuse || phase == "recheck" || phase == "remount"
+                if (large) assertEquals(mustRead, bytes >= File(cache, "impact-probe.apk").length())
+            }
+            return graph
+        }
         when (phase) {
             "cold" -> { assertEquals(0, m.hits); assertTrue(m.written >= if (large) 724 else 4) }
             "changed", "repair" -> { assertEquals(setOf(first), m.rebuilt); assertTrue(m.hits >= 3) }
@@ -126,6 +158,7 @@ class IncrementalGraphTest {
             assertEquals(reference.incomplete, graph.incomplete)
             assertEquals(reference.segments, graph.segments)
         }
+        return graph
     }
 
     /** Run cold and resume as separate instrumentation processes for the large probe. */
@@ -151,11 +184,7 @@ class IncrementalGraphTest {
                 mounted(apk) { ws, source ->
                     val old = ProjectIndex(ws.snapshot, overlay = db.overlay(ws.snapshot.id))
                     val editor = Editing(ws, db)
-                    val doc = ResourceReader(ws) { false }.open(ws.snapshot.entries.single { it.ref.path == first })
-                    val drafts = doc.xml!!.attributesByKey().values.filter { it.value.reference == 0x7f040000 }.map {
-                        val draft = editor.resources.inspect(editor.load(), first, it.editKey(doc.table)!!).draft
-                        editor.checkpoint(draft, "24dp").drafts.last()
-                    }
+                    val drafts = layoutChanges(ws, editor)
                     assertEquals(2, drafts.size)
                     measure(ws, source, db, "draft")
                     val ticket = editor.preflight(drafts)
@@ -185,6 +214,156 @@ class IncrementalGraphTest {
                 app.deleteDatabase(dbName)
             }
             if (!large) apk.delete()
+        }
+    }
+
+    private fun layoutChanges(ws: ReadWorkspace, editor: Editing): List<Draft> {
+        val doc = ResourceReader(ws) { false }.open(ws.snapshot.entries.single { it.ref.path == first })
+        return doc.xml!!.attributesByKey().values.filter { it.value.reference == 0x7f040000 }.map {
+            val draft = editor.resources.inspect(editor.load(), first, it.editKey(doc.table)!!).draft
+            editor.checkpoint(draft, "24dp").drafts.last()
+        }
+    }
+
+    @Test fun mountedGraphUpdatesMatchStrictRebuilds() {
+        val apk = if (large) File(cache, "impact-probe.apk") else File.createTempFile("joined-", ".apk", cache)
+        val name = "live-graph-test.db"
+        val reuse = args.getString("reuse") != "false"
+        try {
+            if (!large) instrumentation.context.assets.open("edit-probe.apk").use { input ->
+                apk.outputStream().use { input.copyTo(it) }
+            }
+            val precise = stampedHandle(apk.inputStream()).use { it.precise }
+            app.deleteDatabase(name)
+            DependencyIndex.forget(file, project.id)
+            EditDatabase(app, name).use { db ->
+                fun session(ws: ReadWorkspace, source: ApkSource, phase: String) =
+                    measure(ws, source, db, phase, true, reuse, precise)
+                mounted(apk, true) { ws, source ->
+                    fun run(stage: String) = session(ws, source, stage)
+                    fun fresh(graph: ProjectGraph) {
+                        val index = ProjectIndex(ws.snapshot, overlay = db.overlay(ws.snapshot.id))
+                        val other = ProjectGraphReader(ws, index, expanded = extra, cacheFile = null).readAcross()
+                        assertEquals(other.nodes, graph.nodes)
+                        assertEquals(other.nodes.keys.toList(), graph.nodes.keys.toList())
+                        assertEquals(other.edges, graph.edges)
+                        assertEquals(other.outgoing, graph.outgoing)
+                        assertEquals(other.incoming, graph.incoming)
+                        assertEquals(other.deferred, graph.deferred)
+                        val start = other.resolve(dimen).single().key
+                        assertEquals(other.traverse(start, false), graph.traverse(start, false))
+                    }
+                    run("cold")
+                    repeat(args.getString("repeats")?.toIntOrNull()?.coerceIn(1, 50) ?: 2) { run("repeat") }
+                    val editor = Editing(ws, db)
+                    val drafts = layoutChanges(ws, editor)
+                    run("draft")
+                    val ticket = editor.preflight(drafts)
+                    val before = source.stats().archiveBytes
+                    val start = System.nanoTime()
+                    editor.commit(ticket)
+                    val elapsed = (System.nanoTime() - start) / 1000
+                    val strict = source.stats().archiveBytes - before
+                    assertTrue(strict >= apk.length())
+                    Log.i("AW.Join", "commit_us=$elapsed strict=$strict")
+                    fresh(run("changed"))
+                    editor.move(editor.load().head, false)
+                    fresh(run("undo"))
+                    editor.move(editor.load().head, true)
+                    fresh(run("redo"))
+                    ws.trim()
+                    run("recheck")
+                }
+                // A mount never inherits the verification proof of another handle.
+                mounted(apk, true) { ws, source ->
+                    session(ws, source, "remount")
+                    val editor = Editing(ws, db)
+                    editor.move(editor.load().head, false)
+                    session(ws, source, "undo")
+                    val doc = ResourceReader(ws) { false }.open(ws.snapshot.entries.single { it.ref.path == first })
+                    val row = doc.table.entries.single { it.id == 0x7f040000 }
+                    val draft = editor.resources.inspect(editor.load(), TABLE_PATH, row.editKey()!!).draft
+                    editor.commit(editor.preflight(editor.checkpoint(draft, "28dp").drafts.last()))
+                    val graph = session(ws, source, "value")
+                    val index = ProjectIndex(ws.snapshot, overlay = db.overlay(ws.snapshot.id))
+                    val ref = ProjectGraphReader(ws, index, expanded = extra, cacheFile = null).readAcross()
+                    assertEquals(ref.edges, graph.edges)
+                    assertEquals(ref.nodes, graph.nodes)
+                    val root = ref.resolve(dimen).single().key
+                    assertEquals(ref.traverse(root, false), graph.traverse(root, false))
+                    val limited = ProjectGraphReader(ws, index, allowed = { it == TABLE_PATH }).readAcross()
+                    assertTrue(limited.nodes.keys.all { it.path == TABLE_PATH })
+                    assertTrue(limited.traverse(root, false).steps.size < graph.traverse(root, false).steps.size)
+                }
+            }
+        } finally {
+            DependencyIndex.forget(file, project.id)
+            app.deleteDatabase(name)
+            if (!large) apk.delete()
+        }
+    }
+
+    @Test fun proofRejectsSameLengthChangeAndRevokedAccessAndNeverTrustsCoarseStamps() {
+        val apk = File.createTempFile("identity-", ".apk", cache)
+        try {
+            fun prepare() = instrumentation.context.assets.open("edit-probe.apk").use { input ->
+                apk.outputStream().use { input.copyTo(it) }
+            }
+            fun change() {
+                val modified = apk.lastModified()
+                RandomAccessFile(apk, "rw").use {
+                    val byte = it.read()
+                    it.seek(0)
+                    it.write(byte xor 1)
+                }
+                // Give even a coarse filesystem a distinct time for this change.
+                assertTrue(apk.setLastModified(modified - 4000))
+            }
+            prepare()
+            mounted(apk) { _, source ->
+                val base = source.fingerprint()
+                val start = source.stats().archiveBytes
+                assertEquals(base, source.graphFingerprint { false })
+                assertEquals(apk.length(), source.stats().archiveBytes - start)
+                change()
+                assertNotEquals(base, source.graphFingerprint { false })
+            }
+            prepare()
+            var granted = true
+            val source = ApkSource.mount(project.sourceKey, {
+                if (!granted) throw WorkspaceException(Problem.REVOKED)
+                stampedHandle(apk.inputStream())
+            }, cache, project.id) { false }
+            ReadWorkspace.browse(project, source, ApkSource.LIMITS).workspace.use { ws ->
+                val hash = source.fingerprint()
+                val before = source.stats().archiveBytes
+                assertEquals(hash, source.graphFingerprint { false })
+                if (stampedHandle(apk.inputStream()).use { it.precise }) {
+                    assertEquals(before, source.stats().archiveBytes)
+                }
+                val strict = source.stats().archiveBytes
+                assertEquals(hash, source.fingerprint())
+                assertEquals(apk.length(), source.stats().archiveBytes - strict)
+                assertEquals(Problem.CANCELLED, assertThrows(WorkspaceException::class.java) {
+                    source.graphFingerprint { true }
+                }.problem)
+                ProjectGraphReader(ws, ProjectIndex(ws.snapshot)).readAcross()
+                granted = false
+                assertEquals(Problem.REVOKED, assertThrows(WorkspaceException::class.java) {
+                    source.graphFingerprint { false }
+                }.problem)
+                assertEquals(Problem.REVOKED, assertThrows(WorkspaceException::class.java) {
+                    ProjectGraphReader(ws, ProjectIndex(ws.snapshot)).readAcross()
+                }.problem)
+                granted = true
+                change()
+                assertEquals(Problem.CHANGED, assertThrows(WorkspaceException::class.java) {
+                    source.graphFingerprint { false }
+                }.problem)
+            }
+        } finally {
+            DependencyIndex.forget(file, project.id)
+            apk.delete()
         }
     }
 

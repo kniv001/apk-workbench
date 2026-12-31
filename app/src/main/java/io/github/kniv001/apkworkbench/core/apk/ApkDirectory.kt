@@ -17,7 +17,9 @@ internal fun checkApk(ok: Boolean, problem: Problem = Problem.APK_DIRECTORY) {
 }
 
 /** Opened read-only by a provider. The stamp is independent of the display name. */
-internal class ApkHandle(val input: FileInputStream, val stamp: String) : Closeable {
+internal class ApkHandle(
+    val input: FileInputStream, val stamp: String, val precise: Boolean = false,
+) : Closeable {
     override fun close() = input.close()
 }
 

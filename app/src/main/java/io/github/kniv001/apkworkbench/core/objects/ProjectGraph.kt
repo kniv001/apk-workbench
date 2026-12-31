@@ -15,14 +15,14 @@ internal class ProjectOverlay private constructor(
         if (!current()) throw WorkspaceException(Problem.CHANGED)
     }
 
-    fun checkSource(ws: ReadWorkspace, paths: Set<String>, cancelled: () -> Boolean) {
+    fun checkSource(ws: ReadWorkspace, paths: Set<String>, cancelled: () -> Boolean, reuseProof: Boolean) {
         require(ws.snapshot.id.editScope() == scope)
         verify()
         val affected = changes.filterKeys { it in paths }
         val compiled = affected.values.flatten().filter { it.field.isNotEmpty() }
         if (compiled.isNotEmpty()) {
             val source = ws.indexedSource as? ApkSource ?: throw WorkspaceException(Problem.CHANGED)
-            val sha = source.fingerprint(cancelled = cancelled)
+            val sha = if (reuseProof) source.graphFingerprint(cancelled) else source.fingerprint(cancelled = cancelled)
             if (compiled.any { it.origin != sha }) throw WorkspaceException(Problem.CHANGED)
         }
         for ((path, edits) in affected) {
@@ -72,7 +72,7 @@ internal data class ProjectObject(
 }
 internal data class Dependency(
     val from: ObjectKey, val relation: Relation, val target: ObjectName, val to: ObjectKey?,
-    val evidence: String, val ambiguous: Boolean,
+    val evidence: String, val ambiguous: Boolean, val explicit: Boolean = to != null,
 )
 
 /** Read the length-prefixed IndexRef key without allocating an extra map for all graph nodes. */
@@ -90,16 +90,21 @@ internal fun ProjectIndex.objectKey(key: String): ObjectKey? {
 /** No first-match fallback for duplicate declarations. A null endpoint is not a navigable edge. */
 internal class ProjectGraph(
     val head: Head, val nodes: Map<ObjectKey, ProjectObject>, val edges: List<Dependency>,
-    val incomplete: Boolean, val deferred: Set<String>, private val names: Map<ObjectName, Set<ObjectKey>>,
+    val incomplete: Boolean, val deferred: Set<String>, internal val names: Map<ObjectName, Set<ObjectKey>>,
     val window: Int, val more: Boolean, private val support: Set<ObjectKey>,
     val segments: Int, val truncated: Boolean,
+    previous: ProjectGraph? = null, val reusedEdges: Int = 0,
 ) {
     val unresolved = edges.count { it.to == null && !it.ambiguous }
     val ambiguous = edges.count { it.ambiguous }
-    val outgoing = edges.groupBy { it.from }
+    val outgoing: Adjacency = adjacency(edges, previous?.outgoing, forward = true)
     // Ownership belongs in the impact closure, but is not an extra use of a symbol.
-    private val reverse = edges.filter { it.to != null }.groupBy { checkNotNull(it.to) }
-    val incoming = reverse.mapValues { (_, edges) -> edges.filter { it.relation != Relation.CONTAINS } }
+    private val reverse: Adjacency = adjacency(edges, previous?.reverse, forward = false)
+    val incoming: Adjacency = reverse.mapValues { (key, links) ->
+        if (previous != null && links === previous.reverse[key]) previous.incoming.getValue(key)
+        else if (links.none { it.relation == Relation.CONTAINS }) links
+        else links.filter { it.relation != Relation.CONTAINS }
+    }
     fun byReference(index: ProjectIndex, key: String): ProjectObject? =
         nodes[index.objectKey(key)]?.takeIf { index.objectRef(it).key == key }
 
@@ -122,11 +127,35 @@ internal class ProjectGraph(
     // Keep only the last traversal, so following result pages never rebuild all paths.
     @Volatile private var recent: Traversal? = null
 
+    // Never keep a chain of prior graphs. Retain only confirmed shortest paths up to
+    // the first changed frontier. The entire suffix may have shorter alternate paths.
+    private data class Prefix(val walk: Traversal, val resume: Int)
+    @Volatile private var prefix: Prefix? = null
+    val retainedHops: Int
+
+    init {
+        val walk = previous?.recent
+        if (previous != null && walk != null && walk.start in nodes) {
+            val old = if (walk.forward) previous.outgoing else previous.reverse
+            val now = if (walk.forward) outgoing else reverse
+            if (old[walk.start] === now[walk.start]) {
+                val dirty = walk.steps.firstOrNull { old[it.key] !== now[it.key] }
+                if (dirty == null) recent = walk
+                else {
+                    val kept = walk.steps.takeWhile { it.depth <= dirty.depth }
+                    prefix = Prefix(walk.copy(steps = kept), kept.indexOfFirst { it.depth == dirty.depth })
+                }
+            }
+        }
+        retainedHops = recent?.steps?.size ?: prefix?.walk?.steps?.size ?: 0
+    }
+
     fun traverse(start: ObjectKey, forward: Boolean, cancelled: () -> Boolean = { false }): Traversal {
         require(start in nodes)
         fun check() { if (cancelled()) throw WorkspaceException(Problem.CANCELLED) }
         check()
         recent?.takeIf { it.start == start && it.forward == forward }?.let { return it }
+        val seed = prefix?.takeIf { it.walk.start == start && it.walk.forward == forward }
         val seen = hashSetOf(start)
         val steps = ArrayList<GraphHop>()
         // The ordered result doubles as the BFS queue. Keep one shortest witness per node.
@@ -139,15 +168,18 @@ internal class ProjectGraph(
                 if (seen.add(next)) steps.add(GraphHop(next, current, depth, edge))
             }
         }
-        expand(start, 1)
-        val direct = steps.size
-        var i = 0
+        if (seed == null) expand(start, 1) else {
+            steps.addAll(seed.walk.steps)
+            steps.mapTo(seen) { it.key }
+        }
+        val direct = seed?.walk?.direct ?: steps.size
+        var i = seed?.resume ?: 0
         while (i < steps.size) {
             val step = steps[i++]
             expand(step.key, step.depth + 1)
         }
         check()
-        return Traversal(start, forward, steps, direct).also { recent = it }
+        return Traversal(start, forward, steps, direct).also { recent = it; prefix = null }
     }
 
     fun impact(start: ObjectKey) = traverse(start, false).steps.mapTo(linkedSetOf()) { it.key }
@@ -216,18 +248,48 @@ internal class GraphBuilder(private val index: ProjectIndex, val across: Boolean
         pending += Dependency(from, relation, name, exact, evidence, false)
     }
 
+    /** Reuse only the file object of an unchanged, authorized XML. A changed
+     * head still requires a fresh object, even though its physical origin is stable. */
+    fun restoreXml(file: ProjectObject): ObjectKey? {
+        val key = file.key
+        require(!file.changed && key.scope == index.overlay.scope && key.path in index.visiblePaths &&
+            key.name.local.startsWith("xml/") && key !in objects)
+        if (objects.size >= objectLimit) { truncated = true; return null }
+        if (!admit(key.name.local.length + file.label.length + file.detail.length)) {
+            incomplete = true
+            return null
+        }
+        objects[key] = file.copy(head = index.overlay.head)
+        names.getOrPut(key.name) { linkedSetOf() }.add(key)
+        return key
+    }
+
+    internal val linkCount get() = pending.size
+
+    /** These XML operands already passed name validation on this mount. Bind them
+     * again at build time if any target declarations have changed. */
+    fun replayXml(root: ObjectKey, links: List<Dependency>) {
+        for (edge in links) {
+            require(edge.from == root && !edge.explicit &&
+                (edge.relation == Relation.ATTRIBUTE || edge.relation == Relation.COMPONENT))
+            if (pending.size >= 2 * objectLimit) { truncated = true; return }
+            val prefix = if (edge.target.namespace == "android") "android:".length else 0
+            if (admit(prefix + edge.target.local.length + edge.evidence.length)) pending += edge
+            else incomplete = true
+        }
+    }
+
     fun contains(file: ObjectKey, child: ObjectKey) = link(file, Relation.CONTAINS, child.name.toString(), exact = child)
 
     fun build(
         deferred: Set<String> = emptySet(), window: Int = 0, more: Boolean = false,
-        support: Set<ObjectKey> = emptySet(), segments: Int = 0,
+        support: Set<ObjectKey> = emptySet(), segments: Int = 0, previous: ProjectGraph? = null,
     ): ProjectGraph {
-        val edges = pending.map { edge ->
-            val candidates = names[edge.target].orEmpty()
-            if (edge.to != null) edge else edge.copy(to = candidates.singleOrNull(), ambiguous = candidates.size > 1)
-        }
+        val links = IncrementalLinks(previous, names)
+        val edges = pending.map(links::bind)
         return ProjectGraph(index.overlay.head, objects.toMap(), edges, incomplete || truncated || more || window > 0 || deferred.isNotEmpty() ||
                 (across && edges.any { it.to == null }),
-            deferred.toSet(), names.mapValues { it.value.toSet() }, window, more, support.toSet(), segments, truncated)
+            deferred.toSet(), names.mapValues { it.value.toSet() }, window, more, support.toSet(), segments, truncated,
+            previous, links.reused)
     }
 }

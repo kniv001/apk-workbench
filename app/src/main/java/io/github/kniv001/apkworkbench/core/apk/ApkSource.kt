@@ -175,12 +175,30 @@ internal class ApkSource private constructor(
         }
     }
 
+    // A strict validation (including one done at commit) can serve later read-only
+    // queries on this mount. Never use a cached hash for editing, copying or export.
+    private data class Proof(val epoch: Long, val sha: String)
+    @Volatile private var proof: Proof? = null
+
+    internal fun graphFingerprint(cancelled: () -> Boolean): String {
+        stopIf(cancelled)
+        val known = proof
+        if (known != null && known.epoch == epoch.get()) {
+            open().use { handle ->
+                reader(handle) // reopen the grant and check identity, size and both timestamps
+                if (handle.precise && known.epoch == epoch.get()) return known.sha
+            }
+        }
+        return fingerprint(cancelled = cancelled)
+    }
+
     internal fun fingerprint(
         output: java.io.OutputStream? = null, cancelled: () -> Boolean = { false },
     ): String {
         checkApk(directory.length <= 128L * 1024 * 1024, Problem.LIMIT)
         val hash = java.security.MessageDigest.getInstance("SHA-256")
-        open().use { handle ->
+        val generation = epoch.get()
+        val precise = open().use { handle ->
             val input = reader(handle)
             var at = 0L
             val buffer = ByteArray(65536)
@@ -191,9 +209,13 @@ internal class ApkSource private constructor(
                 output?.write(buffer, 0, count)
                 at += count
             }
+            handle.precise
         }
         checkAccess()
-        return hash.digest().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+        stopIf(cancelled)
+        val sha = hash.digest().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+        if (precise && generation == epoch.get()) proof = Proof(generation, sha)
+        return sha
     }
 
     /** A bounded private copy for a resource transaction. Never derive a host path from the archive. */
@@ -253,6 +275,7 @@ internal class ApkSource private constructor(
 
     override fun trim() {
         epoch.incrementAndGet()
+        proof = null
         if (lock.tryLock()) {
             try { discard() } finally { lock.unlock() }
         }

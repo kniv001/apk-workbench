@@ -195,4 +195,112 @@ class ProjectGraphTest {
             assertFalse(limited.truncated)
         }
     }
+
+    @Test fun changesResumeAtTheEarliestAffectedDepthAndPreserveUnrelatedWalks(): Unit = workspace().use { ws ->
+        val index = ProjectIndex(ws.snapshot)
+        fun snapshot(change: Int, previous: ProjectGraph? = null): ProjectGraph {
+            val b = GraphBuilder(index, across = true)
+            val nodes = List(9) { n -> b.add(index.file(if (n % 2 == 0) "a.txt" else "b.txt"), "file/$n", "$n")!! }
+            fun link(a: Int, z: Int) = b.link(nodes[a], Relation.READ, "file/$z")
+            link(1, 0)
+            link(2, 1)
+            link(3, 2)
+            link(4, 3)
+            link(2, 4)
+            if (change > 0) link(6, 5)
+            if (change > 1) link(4, 2)
+            if (change > 2) link(7, 4)
+            return b.build(previous = previous)
+        }
+        val first = snapshot(0)
+        val root = first.resolve("file/0").single().key
+        val original = first.traverse(root, false)
+        val other = snapshot(1, first)
+        assertSame(original, other.traverse(root, false))
+        assertSame(first.incoming[root], other.incoming[root])
+        assertEquals(first.edges.size, other.reusedEdges)
+        val shorter = snapshot(2, other)
+        assertEquals(2, shorter.retainedHops)
+        assertEquals(snapshot(2).traverse(root, false), shorter.traverse(root, false))
+        assertEquals(3, shorter.traverse(root, false).depth)
+        val longer = snapshot(3, shorter)
+        assertEquals(4, longer.retainedHops)
+        assertEquals(snapshot(3).traverse(root, false), longer.traverse(root, false))
+        val restored = snapshot(0, longer)
+        assertEquals(original, restored.traverse(root, false))
+        assertTrue(restored.incoming.values.none { links -> links.any { it.from.name.local == "file/7" } })
+    }
+
+    @Test fun movingADeclarationDoesNotInvalidateItsReverseImpact(): Unit = workspace().use { ws ->
+        val index = ProjectIndex(ws.snapshot)
+        fun graph(prior: ProjectGraph? = null): ProjectGraph {
+            val b = GraphBuilder(index, across = true)
+            val owner = b.add(index.file("a.txt"), "arsc/table", "table")!!
+            val a = b.add(index.file("a.txt"), "resource/A", "A")!!
+            val z = b.add(index.file("a.txt"), "resource/Z", "Z")!!
+            val reader = b.add(index.file("b.txt"), "xml/view", "view")!!
+            for (row in if (prior == null) listOf(a, z) else listOf(z, a)) b.contains(owner, row)
+            b.link(reader, Relation.ATTRIBUTE, "resource/A")
+            return b.build(previous = prior)
+        }
+        val before = graph()
+        val key = before.resolve("resource/A").single().key
+        val walk = before.traverse(key, false)
+        val after = graph(before)
+        assertSame(walk, after.traverse(key, false))
+        assertEquals(2, after.retainedHops)
+        val table = before.resolve("arsc/table").single().key
+        assertEquals(before.outgoing[table]!!.reversed(), after.outgoing[table])
+    }
+
+    @Test fun candidateCollisionsInvalidateBindingsButNotExplicitTargets(): Unit = workspace().use { ws ->
+        val index = ProjectIndex(ws.snapshot)
+        fun build(n: Int, previous: ProjectGraph?): ProjectGraph {
+            val b = GraphBuilder(index, across = true)
+            val root = b.add(index.file("a.txt"), "dex/root", "root")!!
+            val pinned = b.add(index.file("a.txt"), "class/Thing", "pinned")!!
+            if (n >= 1) b.add(index.file("a.txt"), "class/A", "A", alias = "class/Target")
+            if (n >= 2) b.add(index.file("b.txt"), "class/B", "B", alias = "class/Target")
+            b.link(root, Relation.CALL, "class/Target")
+            b.contains(root, pinned)
+            return b.build(previous = previous)
+        }
+        var graph = build(0, null)
+        for (n in listOf(1, 2, 1, 0)) {
+            val before = graph
+            graph = build(n, before)
+            assertSame(before.edges[1], graph.edges[1])
+            assertEquals(1, graph.reusedEdges)
+            assertEquals(n == 2, graph.edges[0].ambiguous)
+            assertEquals(n == 1, graph.edges[0].to != null)
+            assertEquals(build(n, null).edges, graph.edges)
+        }
+    }
+
+    @Test fun incrementalWalksMatchFreshOrderedGraphsAfterRandomEdits(): Unit = workspace().use { ws ->
+        val index = ProjectIndex(ws.snapshot)
+        val random = kotlin.random.Random(35)
+        val arcs = MutableList(42) { random.nextInt(16) to random.nextInt(16) }
+        fun build(prior: ProjectGraph?): ProjectGraph {
+            val b = GraphBuilder(index, across = true)
+            val nodes = List(16) { n -> b.add(index.file(if (n < 8) "a.txt" else "b.txt"), "file/$n", "$n")!! }
+            for ((a, z) in arcs) b.link(nodes[a], Relation.CALL, "file/$z", "$a->$z")
+            return b.build(previous = prior)
+        }
+        for (forward in listOf(true, false)) {
+            var graph = build(null)
+            val root = graph.resolve("file/0").single().key
+            graph.traverse(root, forward)
+            repeat(120) {
+                arcs.removeAt(random.nextInt(arcs.size))
+                arcs.add(random.nextInt(arcs.size), random.nextInt(16) to random.nextInt(16))
+                graph = build(graph)
+                val fresh = build(null)
+                assertEquals(fresh.edges, graph.edges)
+                assertEquals(fresh.outgoing, graph.outgoing)
+                assertEquals(fresh.incoming, graph.incoming)
+                assertEquals(fresh.traverse(root, forward), graph.traverse(root, forward))
+            }
+        }
+    }
 }

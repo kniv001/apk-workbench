@@ -129,7 +129,16 @@ class ReadWorkspace private constructor(
         trim()
     }
 
+    // Attach bounded, typed derived state to this mount only. Dropping the slot also
+    // prevents a query that started before trim from republishing into the new one.
+    private val derived = mutableMapOf<Class<*>, Any>()
+    internal fun <T : Any> memo(type: Class<T>, create: () -> T): T = synchronized(derived) {
+        checkState { false }
+        type.cast(derived.getOrPut(type) { create() })!!
+    }
+
     fun trim() {
+        synchronized(derived) { derived.clear() }
         cache.clear()
         indexedSource?.trim()
     }

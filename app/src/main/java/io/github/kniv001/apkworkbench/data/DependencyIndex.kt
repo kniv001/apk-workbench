@@ -10,6 +10,8 @@ import java.io.File
 import java.util.zip.CRC32
 
 internal class IndexMetrics {
+    var liveHit = false
+    var replayed = 0
     var hits = 0
     var written = 0
     var corrupt = 0
@@ -26,7 +28,7 @@ internal class DependencyIndex(
     private val budget: Long = 32L * 1024 * 1024,
 ) : Closeable {
     val metrics = IndexMetrics()
-    private val generation = synchronized(lock) { invalidations }
+    val generation = synchronized(lock) { invalidations }
     private var db: SQLiteDatabase? = null
     private val project = layer.scope.project
     private val binding = layer.scope.binding

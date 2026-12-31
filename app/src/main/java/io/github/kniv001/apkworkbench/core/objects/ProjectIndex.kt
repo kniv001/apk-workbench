@@ -68,9 +68,9 @@ internal class ProjectIndex(
     private val id = snapshot.id
     private val binding = MessageDigest.getInstance("SHA-256").digest(id.sourceKey.toByteArray())
         .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
-    private val byPath = snapshot.entries.associateBy { it.ref.path }
-    private val grouped = snapshot.entries.groupBy { Area.of(it.ref.path) }
-    val areas = Area.entries.filter { it in grouped }
+    internal val byPath by lazy { snapshot.entries.associateBy { it.ref.path } }
+    private val grouped by lazy { snapshot.entries.groupBy { Area.of(it.ref.path) } }
+    val areas by lazy { Area.entries.filter { it in grouped } }
 
     fun group(area: Area) = IndexRef(id.projectId, binding, id.revision, area)
     fun file(path: String) = group(Area.of(path)).copy(path = path)

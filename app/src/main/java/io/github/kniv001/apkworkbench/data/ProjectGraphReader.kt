@@ -8,22 +8,41 @@ import io.github.kniv001.apkworkbench.core.objects.*
 import io.github.kniv001.apkworkbench.core.resources.*
 import io.github.kniv001.apkworkbench.core.workspace.*
 import java.io.File
+import java.util.concurrent.atomic.AtomicReference
 
 /** One bounded projection per user request. Never open a neighbour outside the caller's grant. */
 internal class ProjectGraphReader(
     val ws: ReadWorkspace, val index: ProjectIndex, val cancelled: () -> Boolean = { false },
-    allowed: (String) -> Boolean = { true },
+    private val allowed: ((String) -> Boolean)? = null,
     private val expanded: Set<String> = emptySet(),
     private val focus: String? = null,
     private val priority: Set<String> = expanded,
     cacheFile: File? = (ws.indexedSource as? ApkSource)?.dependencyCache,
+    reuse: Boolean = true,
 ) {
     var graph = GraphBuilder(index)
         private set
     private var segments = 0
     val layer = index.overlay
     val parts = DependencyIndex(cacheFile, layer, ::check)
-    val files = index.visible.filter { allowed(it.ref.path) }.associateBy { it.ref.path }
+    private val fullScope = index.scope.isEmpty() && allowed == null
+    val files by lazy {
+        if (fullScope) index.byPath else index.visible.filter { allowed?.invoke(it.ref.path) != false }.associateBy { it.ref.path }
+    }
+    private val enableLive = reuse && cacheFile != null && cacheFile == (ws.indexedSource as? ApkSource)?.dependencyCache
+    private var readFailure = false
+
+    private data class Selection(
+        val scope: EditScope, val generation: Long, val visible: Set<String>?, val jni: Boolean,
+        val expanded: Set<String>, val priority: Set<String>, val focus: String?,
+    )
+    private data class Materialized(
+        val selection: Selection, val contents: Map<String, String>, val graph: ProjectGraph,
+        val xml: Map<String, ObjectKey>,
+    )
+    private class JoinedSlot {
+        val latest = AtomicReference<Materialized?>()
+    }
     val roots = mutableMapOf<String, ObjectKey>()
 
     fun check() {
@@ -43,9 +62,11 @@ internal class ProjectGraphReader(
             if (e.problem !in setOf(Problem.APK_ENTRY, Problem.APK_METHOD, Problem.APK_PREFIX,
                     Problem.LIMIT, Problem.RANGE, Problem.NOT_SEEKABLE)) throw e
         }
+        readFailure = true
         graph.incomplete = true
     }
 
+    private val replayable = mutableMapOf<String, ObjectKey>()
     private val deferred = linkedSetOf<String>()
     private var remainingCode = 12L * 1024 * 1024
 
@@ -164,7 +185,23 @@ internal class ProjectGraphReader(
         require(number in 0..MAX_GRAPH_WINDOW && roots.isEmpty())
         window = number
         ws.verifySnapshot(cancelled)
-        layer.checkSource(ws, files.keys, cancelled)
+        layer.checkSource(ws, if (layer.paths.isEmpty()) emptySet() else files.keys, cancelled, enableLive)
+        // Only keep the most recent joined projection. Never retain a database, reader,
+        // draft, authorization callback or the previous graph in this workspace slot.
+        val slot = if (enableLive && graph.across) ws.memo(JoinedSlot::class.java, ::JoinedSlot).latest else null
+        val prior = slot?.get()
+        val selection = if (slot == null) null else Selection(
+            layer.scope, parts.generation, if (fullScope) null else files.keys.toSet(),
+            index.jniAvailable, expanded.toSet(), priority.toSet(), focus,
+        )
+        val old = prior?.takeIf { it.selection == selection }
+        val revisions = if (selection == null) emptyMap() else layer.paths.filter { it in files }.associateWith(parts::revision)
+        if (old != null && old.graph.head == layer.head && old.contents == revisions) {
+            ws.verifySnapshot(cancelled)
+            layer.verify()
+            parts.metrics.liveHit = true
+            return old.graph
+        }
         fun xmlPath(path: String) = path.startsWith("apk/") && path.endsWith(".xml", true)
         val dex = select(4, ::dexPath)
         val libs = select(8, ::soPath)
@@ -173,21 +210,30 @@ internal class ProjectGraphReader(
         if (window == 0) primary.add(TABLE_PATH)
         for (entry in xml + dex + libs + other) {
             check()
-            file(entry.ref.path)
+            val path = entry.ref.path
+            val key = old?.xml?.get(path)
+            if (old != null && key != null && path !in old.contents && path !in revisions) {
+                graph.restoreXml(old.graph.nodes.getValue(key))?.let { roots[path] = it }
+            } else file(path)
         }
-        resources(xml, resourceAnchor)
+        resources(xml, resourceAnchor, old, revisions)
         codeDependencies(dex.filter(::loadCode), libs.filter(::loadCode))
         check()
-        val result = graph.build(deferred, window, more, support, segments)
+        val result = graph.build(deferred, window, more, support, segments, old?.graph)
         ws.verifySnapshot(cancelled)
         layer.verify()
         parts.publish()
         check()
         layer.verify()
+        if (slot != null && selection != null && !readFailure) {
+            slot.compareAndSet(prior, Materialized(selection, revisions, result, replayable))
+        }
         return result
     }
 
-    private fun resources(xml: List<Entry>, resourceAnchor: String) {
+    private fun resources(
+        xml: List<Entry>, resourceAnchor: String, old: Materialized?, revisions: Map<String, String>,
+    ) {
         var table = ResourceTable(emptyList())
         files[TABLE_PATH]?.let { entry ->
             file(TABLE_PATH) ?: return@let
@@ -200,6 +246,11 @@ internal class ProjectGraphReader(
                 resourceNodes(table, resourceAnchor)
             }
         }
+        // If some IDs were admitted only on demand, replay could miss creation of
+        // a support node. Use the normal symbolic path in that case.
+        val covered = graph.across && !table.partial && !graph.truncated && groups.size == table.byId.size
+        fun unchanged(path: String) = covered && old != null && path in old.xml &&
+            old.contents[TABLE_PATH] == revisions[TABLE_PATH] && old.contents[path] == revisions[path]
         var total = if (graph.across) 32 * 1024 * 1024 else 4 * 1024 * 1024
         var remaining = 0
         for ((i, entry) in xml.withIndex()) attempt {
@@ -208,7 +259,7 @@ internal class ProjectGraphReader(
                 if (!graph.full && remaining > 0) {
                     val paths = xml.subList(i, minOf(i + 48, xml.size)).mapNotNull {
                         val path = it.ref.path
-                        path.takeIf { path in roots && path !in layer.paths }
+                        path.takeIf { path in roots && path !in layer.paths && !unchanged(path) }
                     }
                     parts.prefetchXml(paths)
                 }
@@ -222,6 +273,12 @@ internal class ProjectGraphReader(
             valid(entry.size in 1..(2L * 1024 * 1024), Gap.LIMIT)
             remaining -= entry.size.toInt()
             total -= entry.size.toInt()
+            if (old != null && unchanged(path)) {
+                graph.replayXml(root, old.graph.outgoing[root].orEmpty())
+                if (!graph.truncated) replayable[path] = root
+                parts.metrics.replayed++
+                return@attempt
+            }
             // Only compiled edits need the table for patch validation. All other XML
             // contains symbolic names or IDs which we bind against today's table below.
             val option = when {
@@ -234,6 +291,7 @@ internal class ProjectGraphReader(
             }
             if (part.partial) graph.incomplete = true
             if (part.truncated) graph.truncated = true
+            val before = graph.linkCount
             for (use in part.uses) {
                 if (use.relation == Relation.COMPONENT) {
                     graph.link(root, use.relation, use.target, use.evidence)
@@ -247,6 +305,9 @@ internal class ProjectGraphReader(
                     else -> continue
                 }
                 graph.link(root, use.relation, target, use.evidence)
+            }
+            if (covered && !part.partial && !graph.truncated && graph.linkCount - before == part.uses.size) {
+                replayable[path] = root
             }
         }
     }
