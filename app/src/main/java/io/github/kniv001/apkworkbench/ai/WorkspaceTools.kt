@@ -75,7 +75,7 @@ internal class WorkspaceTools {
             if (files) add("read_file", "Read a relative file path. Byte offset from 0 and length 1..1536. UTF-8 or hex.",
                 "path", "path", "offset", "length")
             if (files) add("inspect_objects",
-                "Search the committed static object graph by address or substring. Modes: search, changes, outgoing, incoming, impact. For edges use a unique query, e.g. base:xml/AndroidManifest.xml. Optional path disambiguates definitions and expands deferred large files. Individual variants have a base:variant/ address. Continue using cursor=next_cursor with the same arguments, even on empty windows. Partial results and JNI names cannot establish runtime behavior.",
+                "Search the committed static object graph by address or substring. Modes: search, changes, outgoing, incoming, impact, closure. Impact follows reverse uses and owners across segments. Closure follows dependencies forward. Each includes direct and indirect counts and a shortest hop via a nearer object. Counts cover scanned static evidence only. For edges use a unique query, e.g. base:xml/AndroidManifest.xml. Optional path disambiguates definitions and expands deferred large files. Individual variants have a base:variant/ address. Continue using cursor=next_cursor with the same arguments, even on empty windows. Partial results and JNI names cannot establish runtime behavior.",
                 null, "query", "mode", "path", "offset", "cursor")
             if (files && jni && dex && so) add("inspect_jni",
                 "Compare DEX native declarations with ELF function exports. Optional path focuses one DEX or SO. Optional query filters names. Use next_offset. Static names cannot prove runtime binding.",

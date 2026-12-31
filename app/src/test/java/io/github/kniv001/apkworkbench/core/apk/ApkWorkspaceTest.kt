@@ -111,6 +111,27 @@ class ApkWorkspaceTest {
         assertEquals(listOf(archive), folder.root.listFiles()!!.toList())
     }
 
+    @Test fun completeCompressedXmlUsesNoScratchAndRejectsBrokenCrc() {
+        val full = ByteArray(BLOCK_BYTES) { (it * 23).toByte() }
+        ZipOutputStream(archive.outputStream()).use { zip ->
+            for (name in listOf("broken.xml", "good.xml", marker)) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(if (name == marker) byteArrayOf(3, 0, 8, 0) else full)
+                zip.closeEntry()
+            }
+        }
+        val bytes = archive.readBytes()
+        val first = bytes.u32(bytes.size - 22 + 16).toInt()
+        bytes[first + 16] = (bytes[first + 16].toInt() xor 1).toByte()
+        archive.writeBytes(bytes)
+        val source = mount()
+        open(source).use { ws ->
+            expect(Problem.APK_ENTRY) { ws.window(ws.ref("broken.xml"), 0, BLOCK_BYTES) }
+            assertArrayEquals(full, ws.window(ws.ref("good.xml"), 0, BLOCK_BYTES).bytes)
+            assertEquals(0L, source.stats().temporaryBytes)
+        }
+    }
+
     @Test fun badEntryDoesNotInvalidateSiblingsOrIndex() {
         pack("wrong.txt", "good.txt", "method", "wrong.bin")
         val bytes = archive.readBytes()

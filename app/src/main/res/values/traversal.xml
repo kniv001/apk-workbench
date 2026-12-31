@@ -1,0 +1,11 @@
+<resources>
+    <string name="walk_forward">Dependencies</string>
+    <string name="walk_reverse">Affected</string>
+    <string name="walk_stats">Direct %1$d · Indirect %2$d · Max depth %3$d</string>
+    <string name="walk_scope">Segments %1$d · Deferred files %2$d · Unresolved %3$d · Ambiguous %4$d</string>
+    <string name="walk_limit">Budget reached. Some dependencies may be missing.</string>
+    <string name="walk_step">Depth %1$d · %2$s</string>
+    <string name="walk_via">via %1$s</string>
+    <string name="walk_hint">Includes ownership. Each result shows one shortest path back to the selected object.</string>
+    <string name="walk_busy">Analyzing static dependencies…</string>
+</resources>

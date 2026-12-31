@@ -22,6 +22,7 @@ import io.github.kniv001.apkworkbench.core.workspace.ReadWorkspace
 import io.github.kniv001.apkworkbench.data.ProjectGraphReader
 import kotlinx.coroutines.*
 
+private const val JOINED_SEGMENTS = -1
 private data class GraphVisit(val key: String, val window: Int, val tab: Int = 0, val resource: String = "")
 
 private val visitsSaver = listSaver<List<GraphVisit>, Any>(
@@ -42,15 +43,19 @@ internal fun ObjectBrowser(
         mutableStateOf(listOfNotNull(initial?.let { GraphVisit(it, 0) }))
     }
     val visit = history.lastOrNull()
-    val segment = visit?.window ?: window
-    val anchor = visit?.resource.orEmpty()
-    LaunchedEffect(index, ws, expanded, segment, anchor) {
+    val across = visit != null && (visit.tab >= 2 || visit.window == JOINED_SEGMENTS)
+    val segment = if (across) JOINED_SEGMENTS else visit?.window ?: window
+    val anchor = if (across) "" else visit?.resource.orEmpty()
+    // Keep the requested root in budget even when the user came from a very late segment.
+    val seed = if (across) history.firstOrNull { it.tab >= 2 }?.let { index.objectKey(it.key) } else null
+    LaunchedEffect(index, ws, expanded, segment, anchor, seed) {
         failed = false
         graph = null
         try {
             graph = withContext(Dispatchers.IO) {
-                ProjectGraphReader(ws, index, { !isActive }, expanded = expanded.toSet(),
-                    focus = initialAddress, priority = setOfNotNull(initialPath)).read(segment, anchor)
+                val reader = ProjectGraphReader(ws, index, { !isActive }, expanded = expanded.toSet(),
+                    focus = seed?.name?.toString() ?: initialAddress, priority = setOfNotNull(seed?.path, initialPath))
+                if (across) reader.readAcross() else reader.read(segment, anchor)
             }
         } catch (error: CancellationException) {
             throw error
@@ -58,12 +63,13 @@ internal fun ObjectBrowser(
             failed = true
         }
     }
-    val snapshot = graph
+    val snapshot = graph?.takeIf { (it.segments > 0) == across && (across || segment == it.window) }
     val back: () -> Unit = { if (history.isEmpty()) onBack() else history = history.dropLast(1) }
     BackHandler(onBack = back)
     val target = visit?.key
-    val objects = remember(snapshot) { snapshot?.nodes?.values?.associateBy { index.objectRef(it).key }.orEmpty() }
-    val selected = objects[target]
+    val selected = remember(snapshot, target) {
+        if (snapshot == null || target == null) null else snapshot.byReference(index, target)
+    }
     val ref = selected?.let { index.objectRef(it) }
     Column(Modifier.fillMaxSize().testTag("graph")) {
         Row(Modifier.heightIn(min = 56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -97,7 +103,10 @@ internal fun ObjectBrowser(
         LaunchedEffect(query, changes, window) { list.scrollToItem(0) }
         when {
             failed -> Text(stringResource(R.string.graph_error), Modifier.padding(18.dp))
-            snapshot == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+            snapshot == null -> {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (across) Text(stringResource(R.string.walk_busy), Modifier.padding(18.dp))
+            }
             selected != null && visit != null -> key(target, segment) {
                 ObjectDetail(snapshot, selected, ::follow, visit.tab,
                     switchTab = { history = history.dropLast(1) + visit.copy(tab = it) },
@@ -176,9 +185,16 @@ private fun ObjectDetail(
     val key = obj.key
     val out = graph.outgoing[key].orEmpty()
     val incoming = graph.incoming[key].orEmpty()
-    val impacted = remember(graph, obj) { graph.impact(key).toList() }
+    val walk by key(graph, key, tab) {
+        produceState<Traversal?>(null) {
+            if (tab >= 2) value = withContext(Dispatchers.Default) {
+                graph.traverse(key, tab == 3) { !isActive }
+            }
+        }
+    }
+    val steps = walk?.steps.orEmpty()
     var visible by rememberSaveable(tab, key) { mutableIntStateOf(24) }
-    val total = listOf(out.size, incoming.size, impacted.size)[tab]
+    val total = when (tab) { 0 -> out.size; 1 -> incoming.size; else -> steps.size }
     val colors = MaterialTheme.colorScheme
     val state = key(tab) { rememberLazyListState() }
     LazyColumn(Modifier.fillMaxSize().testTag("graphDetail"), state = state) {
@@ -198,30 +214,32 @@ private fun ObjectDetail(
             }
             Row(Modifier.fillMaxWidth()) {
                 listOf(R.string.graph_out to out.size, R.string.graph_in to incoming.size,
-                    R.string.graph_impact to impacted.size).forEachIndexed { i, (title, count) ->
+                    R.string.graph_impact to -1).forEachIndexed { i, (title, count) ->
                     TextButton(onClick = { switchTab(i) }, modifier = Modifier.weight(1f).testTag("graphTab:$i")) {
-                        Text(stringResource(title) + " $count", color = if (i == tab) selectionColor() else colors.onSurfaceVariant)
+                        Text(stringResource(title) + if (count < 0) "" else " $count",
+                            color = if (i == minOf(tab, 2)) selectionColor() else colors.onSurfaceVariant)
                     }
                 }
             }
-            if (key.name.local.substringBefore('/') in setOf("resource", "arsc")) GraphWindows(graph, scan)
+            if (graph.segments == 0 && key.name.local.substringBefore('/') in setOf("resource", "arsc")) GraphWindows(graph, scan)
             HorizontalDivider()
         }
-        if (tab == 2) {
-            item { Text(stringResource(R.string.graph_help), Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
-                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant) }
-        }
+        if (tab >= 2) item { WalkHeader(graph, walk, tab, switchTab) }
         items(minOf(visible, total)) { i ->
-            val edge = when (tab) { 0 -> out[i]; 1 -> incoming[i]; else -> null }
+            val hop = if (tab >= 2) steps[i] else null
+            val edge = when (tab) { 0 -> out[i]; 1 -> incoming[i]; else -> requireNotNull(hop).edge }
             val other = when {
-                edge == null -> impacted[i]
+                hop != null -> hop.key
                 tab == 0 -> edge.to
                 else -> edge.from
             }?.let(graph.nodes::getValue)
-            val clue = if (edge == null) "" else edge.relation.label() +
+            val clue = if (hop == null) edge.relation.label() +
                 if (edge.evidence.isBlank()) "" else " · " + edge.evidence
+            else stringResource(R.string.walk_step, hop.depth, edge.relation.label()) +
+                if (hop.depth > 1) " · " + stringResource(R.string.walk_via, graph.nodes.getValue(hop.via).label)
+                else if (edge.evidence.isBlank()) "" else " · " + edge.evidence
             if (other != null) ObjectRow(other, clue, visit)
-            else if (edge != null) Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
+            else Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
                 Text(clue + " · " + stringResource(if (edge.ambiguous) R.string.graph_multiple else R.string.graph_unknown),
                     style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                 Text(edge.target.toString(), style = MaterialTheme.typography.bodyMedium)
@@ -231,6 +249,28 @@ private fun ObjectDetail(
             TextButton(onClick = { visible += 24 }, modifier = Modifier.fillMaxWidth().testTag("graphMore")) {
                 Text(stringResource(R.string.graph_next) + " · $visible / $total")
             }
+        }
+    }
+}
+
+@Composable
+private fun WalkHeader(graph: ProjectGraph, walk: Traversal?, tab: Int, switchTab: (Int) -> Unit) {
+    Column(Modifier.padding(horizontal = 18.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            FilterChip(tab == 2, { switchTab(2) }, { Text(stringResource(R.string.walk_reverse)) },
+                Modifier.testTag("walkReverse"))
+            FilterChip(tab == 3, { switchTab(3) }, { Text(stringResource(R.string.walk_forward)) },
+                Modifier.testTag("walkForward"))
+        }
+        if (walk == null) LinearProgressIndicator(Modifier.fillMaxWidth()) else {
+            Text(stringResource(R.string.walk_stats, walk.direct, walk.indirect, walk.depth),
+                Modifier.testTag("walkStats"), style = MaterialTheme.typography.titleSmall, color = selectionColor())
+            Text(stringResource(R.string.walk_scope, graph.segments, graph.deferred.size, graph.unresolved, graph.ambiguous),
+                style = MaterialTheme.typography.bodySmall)
+            if (graph.truncated) Text(stringResource(R.string.walk_limit), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error)
+            Text(stringResource(R.string.walk_hint), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

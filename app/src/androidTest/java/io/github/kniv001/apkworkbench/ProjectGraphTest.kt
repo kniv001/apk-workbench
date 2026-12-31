@@ -14,7 +14,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -250,6 +249,50 @@ class ProjectGraphTest {
             assertTrue(focus.nodes.values.any { it.key.path == path && it.origin.dexClass != null })
             android.util.Log.i("AW.Graph", "expanded=$path time=${(System.nanoTime() - next)/1000000}ms nodes=${focus.nodes.size} edges=${focus.edges.size} stats=${source.stats()}")
         }
+        if (InstrumentationRegistry.getArguments().getString("impactProbe") == "true") {
+            inspectJoinedGraph(File(app.cacheDir, "impact-probe.apk"))
+        }
+    }
+
+    private fun inspectJoinedGraph(apk: File) {
+        val project = Project("graph-ui", "apk:graph-ui")
+        val source = ApkSource.mount(project.sourceKey, { ApkHandle(apk.inputStream(), "v1") },
+            ui.activity.cacheDir, project.id) { false }
+        ReadWorkspace.browse(project, source, ApkSource.LIMITS).workspace.use { ws ->
+            val index = ProjectIndex(ws.snapshot)
+            try {
+                ui.runOnUiThread {
+                    ui.activity.setContent {
+                        MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme()) {
+                            Surface(Modifier.fillMaxSize().safeDrawingPadding()) {
+                                ObjectBrowser(ws, index, null, {}, index::accepts, {}, {})
+                            }
+                        }
+                    }
+                }
+                val root = "base:resource/0x7f040000"
+                node("graphQuery").performTextReplacement(root)
+                node("graphNode:$root").performClick()
+                val tab = node("graphTab:2")
+                val start = System.nanoTime()
+                tab.performClick()
+                node("walkStats").assertTextContains("604", substring = true)
+                android.util.Log.i("AW.Impact", "ui_to_summary_ms=${(System.nanoTime() - start)/1000000}")
+                proof("large")
+                val row = "graphNode:base:xml/res/xml/row0.xml"
+                node("graphDetail").performScrollToNode(hasTestTag(row))
+                node(row).performClick()
+                node("graphTab:2").performClick()
+                node("walkForward").performClick()
+                node("walkStats").assertTextContains("9", substring = true)
+                proof("chain")
+                node("graphBack").performClick()
+                node("walkStats").assertTextContains("604", substring = true)
+            } finally {
+                ui.runOnUiThread { ui.activity.setContent {} }
+                ui.waitForIdle()
+            }
+        }
     }
 
     private fun proof(label: String) {
@@ -308,6 +351,17 @@ class ProjectGraphTest {
             proof("list")
             node("graphNode:" + obj.address).performClick()
             node("graphValue").assertTextContains("28dp", substring = true)
+            node("graphTab:2").performClick()
+            node("walkStats").assertIsDisplayed()
+            proof("path")
+            node("walkForward").performClick()
+            node("walkStats").assertTextContains("1", substring = true)
+            proof("forward")
+            node("walkReverse").performClick()
+            node("graphDetail").performScrollToNode(hasTestTag("graphNode:base:xml/res/layout/first.xml"))
+            node("graphNode:base:xml/res/layout/first.xml").performClick()
+            node("graphAddress").assertTextContains("first.xml", substring = true)
+            node("graphBack").performClick()
             node("graphTab:1").performClick()
             node("graphNode:base:xml/res/layout/first.xml").assertExists()
             proof("references")
@@ -316,11 +370,15 @@ class ProjectGraphTest {
             node("graphBack").performClick()
             node("graphCite").performClick()
             node("draft:" + ref.key).assertIsDisplayed()
-            node("message").performTextInput("依赖图")
+            node("message").performTextInput("影响范围")
             node("send").performClick()
             node("answer").assertTextContains("28dp", substring = true)
+            node("answer").assertTextContains("仅引用范围", substring = true)
+            node("answer").assertTextContains("直接", substring = true)
             proof("chat")
-            node("sent:" + ref.key).performClick()
+            // Like a user revisiting the prompt, drag to suspend the timeline's auto-follow.
+            node("timeline").performTouchInput { swipeDown() }
+            node("sent:" + ref.key).assertIsDisplayed().performClick()
             node("graphValue").assertTextContains("28dp", substring = true)
             node("graphOrigin").performClick()
             node("resourcePane").assertIsDisplayed()
@@ -535,6 +593,12 @@ class ProjectGraphTest {
             val all = gather("note-", "search")
             assertEquals(140, all.size)
             assertEquals(140, all.distinct().size)
+            val impact = gather(dimen, "impact")
+            assertEquals(54, impact.size)
+            assertEquals(54, impact.distinct().size)
+            assertTrue(impact.containsAll(incoming))
+            val answer = graphAnswer("影响范围 $dimen", index, ws, true) { false }!!
+            assertTrue(answer, answer.contains("直接 54") && answer.contains("@0.7"))
             val second = ProjectGraphReader(ws, index).read(1)
             val tail = second.search("note-").last()
             assertEquals(listOf(tail.key.path), gather(tail.address, "search"))
@@ -559,6 +623,9 @@ class ProjectGraphTest {
             node("graphPrevWindow").assertIsEnabled()
             node("graphTab:1").assertTextContains("5", substring = true)
             proof("links")
+            node("graphTab:2").performClick()
+            node("walkStats").assertTextContains("54", substring = true)
+            proof("impact")
             node("graphBack").performClick()
             node("graphNextWindow").assertIsEnabled()
             node("graphQuery").performTextReplacement("note-")

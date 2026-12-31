@@ -15,7 +15,9 @@ internal class ProjectGraphReader(
     private val focus: String? = null,
     private val priority: Set<String> = expanded,
 ) {
-    val graph = GraphBuilder(index)
+    var graph = GraphBuilder(index)
+        private set
+    private var segments = 0
     val layer = index.overlay
     val files = index.visible.filter { allowed(it.ref.path) }.associateBy { it.ref.path }
     val roots = mutableMapOf<String, ObjectKey>()
@@ -45,10 +47,16 @@ internal class ProjectGraphReader(
 
     private fun loadCode(entry: Entry): Boolean {
         val path = entry.ref.path
-        if (path in expanded || path in layer.paths) return true
+        val explicit = path in expanded || path in layer.paths
+        if (explicit && !graph.across) return true
+        if (graph.across && graph.full) {
+            graph.truncated = true
+            deferred += path
+            return false
+        }
         // A seek into a deflated DEX can inflate its entire prefix. Bound the automatic
         // pass by uncompressed entry sizes, not by the tiny windows the decoder requests.
-        if (entry.size > minOf(remainingCode, 6L * 1024 * 1024)) {
+        if (entry.size > minOf(remainingCode, (if (explicit) 64L else 6L) * 1024 * 1024)) {
             deferred += path
             return false
         }
@@ -64,15 +72,35 @@ internal class ProjectGraphReader(
     private val selectedGroups = mutableSetOf<Int>()
 
     private fun <T> slice(list: List<T>, size: Int): List<T> {
+        if (graph.across) {
+            // A single ordered scan per input stream. Index names first and resolve edges only
+            // after every admitted segment, including code loaded after the referring XML.
+            val end = minOf(size * 16, list.size)
+            segments = maxOf(segments, (end + size - 1) / size)
+            if (end < list.size) graph.truncated = true
+            return list.subList(0, end)
+        }
         val start = minOf(window * size, list.size)
         val end = minOf(start + size, list.size)
         if (end < list.size) more = true
         return list.subList(start, end)
     }
 
+    private val focusedPath by lazy {
+        val name = focus?.let { ObjectName.parse(it) }?.takeIf { it.namespace == "base" }?.local
+        val path = name?.substringAfter('/')
+        when {
+            name == null || name.substringBefore('/') !in setOf("xml", "dex", "native", "file", "arsc") -> null
+            "apk/$path" in files -> "apk/$path"
+            else -> path
+        }
+    }
+
     private fun select(limit: Int, matches: (String) -> Boolean): List<Entry> {
+        val focused = if (graph.across) focusedPath else null
         val list = files.values.filter { matches(it.ref.path) }.sortedWith(
-            compareBy({ it.ref.path !in priority }, { it.ref.path !in layer.paths }, { it.ref.path != MANIFEST_PATH }, { it.size }, { it.ref.path }))
+            compareBy({ it.ref.path !in priority && it.ref.path != focused }, { it.ref.path !in layer.paths },
+                { it.ref.path != MANIFEST_PATH }, { it.size }, { it.ref.path }))
         val page = slice(list, limit)
         primary.addAll(page.map { it.ref.path })
         return page
@@ -117,6 +145,14 @@ internal class ProjectGraphReader(
         return key
     }
 
+    /** Explicit analysis reads the table and verifies the archive once for all input segments. */
+    fun readAcross(): ProjectGraph {
+        graph = GraphBuilder(index, across = true)
+        segments = 1
+        remainingCode = 64L * 1024 * 1024
+        return read()
+    }
+
     fun read(number: Int = 0, resourceAnchor: String = ""): ProjectGraph {
         require(number in 0..MAX_GRAPH_WINDOW && roots.isEmpty())
         window = number
@@ -128,11 +164,14 @@ internal class ProjectGraphReader(
         val xml = select(48, ::xmlPath)
         val other = select(128) { it != TABLE_PATH && !xmlPath(it) && !soPath(it) && !dexPath(it) }
         if (window == 0) primary.add(TABLE_PATH)
-        (xml + dex + libs + other).forEach { file(it.ref.path) }
+        for (entry in xml + dex + libs + other) {
+            check()
+            file(entry.ref.path)
+        }
         resources(xml, resourceAnchor)
         codeDependencies(dex.filter(::loadCode), libs.filter(::loadCode))
         check()
-        val result = graph.build(deferred, window, more, support)
+        val result = graph.build(deferred, window, more, support, segments)
         ws.verifySnapshot(cancelled)
         layer.verify()
         return result
@@ -149,12 +188,19 @@ internal class ProjectGraphReader(
                 resourceNodes(table, resourceAnchor)
             }
         }
-        var remaining = 4 * 1024 * 1024
-        for (entry in xml) attempt {
+        var total = if (graph.across) 32 * 1024 * 1024 else 4 * 1024 * 1024
+        var remaining = 0
+        for ((i, entry) in xml.withIndex()) attempt {
+            if (i % 48 == 0) remaining = minOf(total, 4 * 1024 * 1024)
+            if (graph.full || entry.size > remaining) {
+                graph.truncated = true
+                return@attempt
+            }
             val path = entry.ref.path
             val root = roots[path] ?: return@attempt
             val raw = bytes(entry, minOf(remaining, 2 * 1024 * 1024))
             remaining -= raw.size
+            total -= raw.size
             val doc = decodeXml(patchXml(raw, layer.at(path), table))
             if (path == MANIFEST_PATH) attempt {
                 val info = doc.manifest()
@@ -235,6 +281,7 @@ internal class ProjectGraphReader(
         }
         for (row in page) {
             check()
+            if (graph.full) { graph.truncated = true; break }
             val obj = resourceGroup(table, row.id) ?: continue
             val config = row.config.label + " #${row.offset}"
             val value = row.value

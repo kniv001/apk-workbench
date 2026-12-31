@@ -124,7 +124,14 @@ internal class ApkSource private constructor(
                     val aligned = offset % BLOCK_BYTES == 0L && count.toLong() == minOf(entry.size - offset, BLOCK_BYTES.toLong())
                     fun direct() = reader.read(directory.payload(entry, reader, stopped) + offset, count, stopped)
                     if (entry.method == 8) checkApk(offset + count <= DeflateCursor.MAX_PREFIX, Problem.APK_PREFIX)
-                    val bytes = if (entry.method == 0 && (!dex || !aligned || directStored)) {
+                    val bytes = if (entry.method == 8 && offset == 0L && count > 0 && count.toLong() == entry.size &&
+                        entry.path.endsWith(".xml", ignoreCase = true) && entry !in pages) {
+                        // The caller already requested the entire XML within one 64 KiB workspace block.
+                        val start = directory.payload(entry, reader, stopped)
+                        DeflateCursor(entry, start).use { it.whole(reader, stopped) }.also {
+                            inflated.addAndGet(it.size.toLong())
+                        }
+                    } else if (entry.method == 0 && (!dex || !aligned || directStored)) {
                         direct()
                     } else try {
                         val page = cached(entry, reader, stopped, dex)

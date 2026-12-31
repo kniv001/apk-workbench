@@ -114,4 +114,85 @@ class ProjectGraphTest {
         }
         assertEquals(1, graph.page(GraphQuery("file/b", GraphMode.IMPACT), 0, 20).total)
     }
+
+    @Test fun traversalKeepsOneShortestWitnessAcrossDiamondsCyclesAndAmbiguities(): Unit = workspace().use { ws ->
+        val index = ProjectIndex(ws.snapshot)
+        val builder = GraphBuilder(index, across = true)
+        fun add(name: String, file: String = "a.txt") =
+            builder.add(index.file(file), "method/$name", name)!!
+        val start = add("root")
+        val left = add("left")
+        val right = add("right")
+        val middle = add("middle")
+        val end = add("end")
+        val dup = add("duplicate")
+        add("duplicate", "b.txt")
+        fun link(a: ObjectKey, b: ObjectKey) = builder.link(a, Relation.CALL, b.name.toString())
+        link(start, left)
+        link(start, right)
+        link(start, left)
+        link(left, middle)
+        link(middle, end)
+        link(right, end)
+        link(end, start)
+        link(start, dup)
+        builder.link(start, Relation.CALL, "method/missing")
+        val g = builder.build(segments = 4)
+        assertTrue(g.incomplete)
+        assertEquals(1, g.ambiguous)
+        assertEquals(1, g.unresolved)
+        val missing = g.page(GraphQuery("base:method/roo", GraphMode.CLOSURE), 0, 10)
+        assertNull(missing.target)
+        assertEquals(0, missing.total)
+        val walk = g.traverse(start, true)
+        assertEquals(listOf(left, right, middle, end), walk.steps.map { it.key })
+        assertEquals(2, walk.direct)
+        assertEquals(2, walk.indirect)
+        assertEquals(2, walk.depth)
+        assertEquals(right, walk.steps.last().via)
+        assertSame(walk, g.traverse(start, true))
+        val query = GraphQuery("method/root", GraphMode.CLOSURE)
+        assertEquals(listOf(middle, end), g.page(query, 2, 2).rows.map { it.hop!!.key })
+        assertEquals(setOf(start, left, right, middle), g.impact(end))
+        assertTrue(g.impact(dup).isEmpty())
+        assertThrows(WorkspaceException::class.java) { g.traverse(end, false) { true } }
+        assertEquals(g.nodes[start], g.byReference(index, index.objectRef(g.nodes.getValue(start)).key))
+        assertNull(g.byReference(index, "object:999999:missing"))
+    }
+
+    @Test fun iterativeTraversalDoesNotOverflowAndCancelledWalkIsNotCached(): Unit = workspace().use { ws ->
+        val builder = GraphBuilder(ProjectIndex(ws.snapshot), across = true)
+        val index = ProjectIndex(ws.snapshot)
+        val nodes = (0..9000).map { builder.add(index.file("a.txt"), "class/x$it", "$it")!! }
+        nodes.zipWithNext { a, b -> builder.link(a, Relation.CALL, b.name.toString()) }
+        val graph = builder.build(segments = 16)
+        var checks = 0
+        assertThrows(WorkspaceException::class.java) { graph.traverse(nodes.last(), false) { ++checks > 15 } }
+        val walk = graph.traverse(nodes.last(), false)
+        assertEquals(9000, walk.steps.size)
+        assertEquals(nodes.first(), walk.steps.last().key)
+        assertEquals(9000, walk.depth)
+        val cursor = GraphCursor(index, GraphQuery("class/x9000", GraphMode.IMPACT))
+        assertEquals(0 to 8999, cursor.position(cursor.token(0, 8999)))
+    }
+
+    @Test fun scanBudgetAndScopeDoNotInventACompleteResult() {
+        val paths = (0..2060).associate { "docs/x$it.txt" to byteArrayOf(1) }
+        ReadWorkspace.browse(Project("limit", "limit"), MemorySource("limit", paths), Limits(maxEntries = 2200)).workspace.use { ws ->
+            val index = ProjectIndex(ws.snapshot)
+            val graph = ProjectGraphReader(ws, index).readAcross()
+            assertTrue(graph.incomplete && graph.truncated)
+            assertEquals(16, graph.segments)
+            assertEquals(2048, graph.nodes.size)
+            val late = paths.keys.first { graph.resolve("file/$it").isEmpty() }
+            val address = "base:file/$late"
+            val pinned = ProjectGraphReader(ws, index, focus = address).readAcross()
+            assertEquals(late, pinned.resolve(address).single().key.path)
+            assertTrue(pinned.truncated)
+            val scope = ProjectIndex(ws.snapshot, listOf(index.file(paths.keys.last())))
+            val limited = ProjectGraphReader(ws, scope).readAcross()
+            assertEquals(paths.keys.last(), limited.nodes.values.single().key.path)
+            assertFalse(limited.truncated)
+        }
+    }
 }

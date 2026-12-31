@@ -12,6 +12,7 @@ import io.github.kniv001.apkworkbench.core.workspace.Entry
 internal fun ProjectGraphReader.codeDependencies(dex: List<Entry>, libs: List<Entry>) {
     val natives = mutableMapOf<String, MutableList<ObjectKey>>()
     for (entry in dex) attempt {
+        if (graph.full) { graph.truncated = true; return@attempt }
         val path = entry.ref.path
         val root = roots[path] ?: return@attempt
         val edits = layer.at(path).associateBy { it.field }
@@ -79,6 +80,7 @@ internal fun ProjectGraphReader.codeDependencies(dex: List<Entry>, libs: List<En
     val providers = mutableMapOf<String, MutableSet<ObjectKey>>()
     val needed = mutableListOf<Pair<ObjectKey, String>>()
     for (entry in libs) attempt {
+        if (graph.full) { graph.truncated = true; return@attempt }
         val path = entry.ref.path
         val root = roots[path] ?: return@attempt
         val reader = ElfReader(ws, entry, cancelled)

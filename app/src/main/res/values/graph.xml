@@ -25,7 +25,6 @@
     <string name="graph_write">Write</string>
     <string name="graph_parent">Back to graph</string>
     <string name="graph_from">Source · %1$s</string>
-    <string name="graph_help">Includes transitive references and owners</string>
     <string name="graph_more">Show dependencies with “dependencies” or find changes with “overlay”.</string>
     <string name="graph_load">Load dependencies for this file</string>
 </resources>

@@ -1,5 +1,6 @@
 package io.github.kniv001.apkworkbench.core.apk
 
+import io.github.kniv001.apkworkbench.core.workspace.BLOCK_BYTES
 import io.github.kniv001.apkworkbench.core.workspace.Problem
 import io.github.kniv001.apkworkbench.core.workspace.WorkspaceException
 import java.io.IOException
@@ -11,8 +12,8 @@ import java.util.zip.Inflater
 
 /** Append to a private seekable prefix. Compressed input belongs to this cursor, even between seeks. */
 internal class DeflateCursor(private val entry: ApkEntry, private val start: Long) : AutoCloseable {
-    private val input = ByteArray(16384)
-    private val buffer = ByteArray(16384)
+    private val input = ByteArray(entry.packed.coerceIn(1L, 16384L).toInt())
+    private val buffer = ByteArray(entry.size.coerceIn(1L, 16384L).toInt())
     private val inflater = Inflater(true)
     private val crc = CRC32()
     private var consumed = 0L
@@ -22,13 +23,31 @@ internal class DeflateCursor(private val entry: ApkEntry, private val start: Lon
     fun expand(
         prefix: FileChannel, reader: ArchiveReader, end: Long, cancelled: () -> Boolean, produced: (Int) -> Unit,
     ) {
+        prefix.position(expanded)
+        inflate(reader, end, cancelled) { n ->
+            val output = ByteBuffer.wrap(buffer, 0, n)
+            while (output.hasRemaining()) {
+                if (prefix.write(output) <= 0) throw IOException("Scratch write failed")
+            }
+            produced(n)
+        }
+    }
+
+    /** A complete small XML needs no seekable prefix. Share all integrity checks with expand(). */
+    fun whole(reader: ArchiveReader, cancelled: () -> Boolean): ByteArray {
+        require(expanded == 0L && entry.size in 1L..BLOCK_BYTES.toLong())
+        val result = ByteArray(entry.size.toInt())
+        inflate(reader, entry.size, cancelled) { n -> buffer.copyInto(result, expanded.toInt(), 0, n) }
+        return result
+    }
+
+    private inline fun inflate(reader: ArchiveReader, end: Long, noinline cancelled: () -> Boolean, write: (Int) -> Unit) {
         checkApk(end <= MAX_PREFIX, Problem.APK_PREFIX)
         if (end <= expanded && (end < entry.size || inflater.finished())) return
-        prefix.position(expanded)
         while (expanded < end || (end == entry.size && !inflater.finished())) {
             stopIf(cancelled)
             if (inflater.needsInput()) {
-                val count = minOf(16384L, entry.packed - consumed).toInt()
+                val count = minOf(input.size.toLong(), entry.packed - consumed).toInt()
                 checkApk(count > 0, Problem.APK_ENTRY)
                 reader.readInto(start + consumed, input, count, cancelled)
                 inflater.setInput(input, 0, count)
@@ -42,12 +61,8 @@ internal class DeflateCursor(private val entry: ApkEntry, private val start: Lon
             checkApk(expanded + n <= entry.size && !inflater.needsDictionary(), Problem.APK_ENTRY)
             checkApk(n != 0 || inflater.finished() || inflater.needsInput(), Problem.APK_ENTRY)
             if (n > 0) {
-                val output = ByteBuffer.wrap(buffer, 0, n)
-                while (output.hasRemaining()) {
-                    if (prefix.write(output) <= 0) throw IOException("Scratch write failed")
-                }
+                write(n)
                 expanded += n
-                produced(n)
                 crc.update(buffer, 0, n)
             }
             if (inflater.finished()) {

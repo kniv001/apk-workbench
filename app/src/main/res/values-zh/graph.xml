@@ -25,7 +25,6 @@
     <string name="graph_write">写入</string>
     <string name="graph_parent">返回依赖图</string>
     <string name="graph_from">来源 · %1$s</string>
-    <string name="graph_help">含直接、间接引用与所属文件</string>
     <string name="graph_more">会话中可用“依赖图”或“变更层”查询。</string>
     <string name="graph_load">加载此文件的依赖</string>
 </resources>

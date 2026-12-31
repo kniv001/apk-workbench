@@ -1,0 +1,11 @@
+<resources>
+    <string name="walk_forward">依赖闭包</string>
+    <string name="walk_reverse">受影响对象</string>
+    <string name="walk_stats">直接 %1$d · 间接 %2$d · 最深 %3$d 层</string>
+    <string name="walk_scope">%1$d 段 · 待展开文件 %2$d · 未解析边 %3$d · 歧义边 %4$d</string>
+    <string name="walk_limit">已达到扫描预算，可能遗漏部分依赖。</string>
+    <string name="walk_step">第 %1$d 层 · %2$s</string>
+    <string name="walk_via">经 %1$s</string>
+    <string name="walk_hint">包含归属关系。每项显示一条最短路径上更靠近起点的对象。</string>
+    <string name="walk_busy">正在分析跨段静态依赖…</string>
+</resources>

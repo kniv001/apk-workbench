@@ -152,7 +152,7 @@ internal class WorkspaceContext(
                 if (!allowRead || path.isNotEmpty() && (path !in files || !symbolAllowed(path))) return invalid()
                 val mode = args.opt("mode") ?: "search"
                 val query = args.opt("query") ?: index.scope.singleOrNull()?.address.orEmpty()
-                if (mode !is String || mode !in setOf("search", "changes", "outgoing", "incoming", "impact") ||
+                if (mode !is String || mode !in setOf("search", "changes", "outgoing", "incoming", "impact", "closure") ||
                     query !is String || query.length > 2112 || query.any { it.isISOControl() }) return invalid()
                 val request = GraphQuery(query, GraphMode.valueOf(mode.uppercase()), path)
                 val cursor = GraphCursor(index, request)
@@ -160,14 +160,15 @@ internal class WorkspaceContext(
                     if (args.has("offset")) return invalid()
                     cursor.position(args.opt("cursor") as? String ?: return invalid()) ?: return invalid()
                 } else 0 to offset.toInt()
-                if (start > 8192) return invalid()
+                if (start > MAX_GRAPH_OBJECTS || request.mode.across && window != 0) return invalid()
                 verify(cancelled)
                 val focus = path.ifEmpty { index.scope.singleOrNull()?.takeIf { it.address != null }?.path.orEmpty() }
                 val snapshot = graph?.takeIf { it.window == window && graphQuery == request }
                     ?: io.github.kniv001.apkworkbench.data.ProjectGraphReader(
                         source, index, cancelled, ::symbolAllowed, setOf(focus), query,
-                    ).read(window).also { graphQuery = request; graph = it }
-                snapshot.describe(index, request, cursor, start) { reads += it }
+                    ).let { if (request.mode.across) it.readAcross() else it.read(window) }
+                        .also { graphQuery = request; graph = it }
+                snapshot.describe(index, request, cursor, start, cancelled) { reads += it }.also { index.overlay.verify() }
             }
             "inspect_jni" -> {
                 if (!jniAvailable || !symbolAllowed(path)) return invalid()
