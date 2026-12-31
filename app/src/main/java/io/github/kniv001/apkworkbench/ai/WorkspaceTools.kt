@@ -58,7 +58,7 @@ internal class WorkspaceTools {
             fun add(name: String, description: String, required: String? = null, vararg params: String) {
                 val properties = JSONObject()
                 for (param in params) {
-                    val integer = param == "offset" || param == "length" || param == "class_index" || param == "file_index" || param == "resolve_id"
+                    val integer = param == "offset" || param == "length" || param == "class_index" || param == "file_index" || param == "resolve_id" || param == "usages_id"
                     properties.put(param, JSONObject().put("type", if (integer) "integer" else "string"))
                 }
                 val schema = JSONObject().put("type", "object").put("properties", properties)
@@ -81,8 +81,8 @@ internal class WorkspaceTools {
                 "Read ELF architecture and declared dependencies (section needed) or dynamic export names (section exports). Optional query filters names. Continue with next_offset. An issue means the result is incomplete.",
                 "path", "path", "section", "query", "offset")
             if (files && dex) add("inspect_dex",
-                "Read classes by path, or add class_index for declared members. Section methods or fields lists symbol IDs instead. For multi-DEX search omit path, send query and file_index=0. Continue with next_file_index and next_offset even on empty pages. Resolve a symbol with path, section and resolve_id only. IDs are file-local. Only FOUND confirms a unique static declaration in scope.",
-                null, "path", "class_index", "query", "offset", "section", "file_index", "resolve_id")
+                "Read classes by path, or add class_index for declared members. Section methods or fields lists symbol IDs instead. For multi-DEX search omit path, send query and file_index=0. Continue with next_file_index and next_offset even on empty pages. Resolve a symbol with path, section and resolve_id only. IDs are file-local. Only FOUND confirms a unique static declaration in scope. To find original direct calls or field reads/writes use declaration path, section and usages_id. Continue with usage_cursor from next_usage_cursor even on empty pages. PC is in 16-bit units within the caller.",
+                null, "path", "class_index", "query", "offset", "section", "file_index", "resolve_id", "usages_id", "usage_cursor")
             return tools
         }
     }

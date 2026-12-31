@@ -124,11 +124,19 @@ public class Worker {
             (work / "Worker.java").write_text(f"package {package};" + """
 public class Worker {
     public static int VALUE = 5;
+    public int count;
     public static int scale(int n) { return n * 2; }
     public static long scale(long n) { return n * 3; }
 }""", encoding="utf-8")
             methods += """
     public static int linked() { return Worker.scale(Worker.VALUE); }
+    public static int update(int n) {
+        Worker.VALUE = Worker.scale(n);
+        return Worker.scale(Worker.VALUE);
+    }
+    public static long other(long n) { return Worker.scale(n) + scale(1); }
+    public static int bump(Worker w) { return ++w.count; }
+    public static String literal() { return "Worker;->VALUE:I"; }
     public static int scale(int n) { return n + 1; }
 """
         (work / "Calculator.java").write_text(f"package {package};" + """

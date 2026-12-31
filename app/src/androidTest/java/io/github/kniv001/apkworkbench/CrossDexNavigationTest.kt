@@ -98,6 +98,9 @@ class CrossDexNavigationTest {
     private fun proof(label: String) {
         if (InstrumentationRegistry.getArguments().getString("crossProof") != "true") return
         ui.waitForIdle()
+        // The window manager may still be fading in a new dialog after Compose is idle.
+        android.os.SystemClock.sleep(240)
+        instrumentation.waitForIdleSync()
         val shot = instrumentation.uiAutomation.takeScreenshot()
         try {
             File(ui.activity.cacheDir, "cross-$label.png").outputStream().use {
@@ -220,10 +223,132 @@ class CrossDexNavigationTest {
         }
     }
 
-    @Test fun offlineChatSearchOpensItsSourceAndCanCiteItAgain() = exercise { ws, index, tasks ->
+    private fun declaration(ws: ReadWorkspace, index: ProjectIndex, method: Boolean, sig: String): IndexRef {
+        val table = if (method) DexIndex.METHOD else DexIndex.FIELD
+        return index.file(dst).copy(dexClass = 0, dexMember = DexMemberId(method, hit(ws, index, dst, table, sig)))
+    }
+
+    private fun checkHighlight(text: String) {
+        node("usageHighlight").assertIsDisplayed().assertTextContains(text, substring = true)
+    }
+
+    @Test fun usageListSelectsTheSecondCallAndReturnsToDeclaration() = exercise { ws, index, tasks ->
+        val target = declaration(ws, index, true, "scale(I)I")
+        show(ws, index, tasks, target)
+        node("dexUsages").performClick()
+        node("usageRow:2").assertIsDisplayed().assertTextContains("update(I)I", substring = true)
+        proof("calls")
+        node("usageRow:2").performClick()
+        checkHighlight("invoke-static")
+        proof("invoke")
+        node("citeMember").performClick()
+        val second = ui.runOnIdle { checkNotNull(citation) }
+        assertEquals(src, second.path)
+        assertEquals(UsageKind.CALL, second.dexSite!!.kind)
+        node("smaliClose").performClick()
+        node("usageRow:1").performClick()
+        checkHighlight("Worker;->scale(I)I")
+        node("citeMember").performClick()
+        val first = ui.runOnIdle { checkNotNull(citation) }
+        assertEquals(first.dexMember, second.dexMember)
+        assertNotEquals(first.key, second.key)
+        assertTrue(first.dexSite!!.pc < second.dexSite.pc)
+        node("smaliClose").performClick()
+        node("usagesClose").performClick()
+        node("methodSmali").performClick()
+        node("smaliText").assertIsDisplayed()
+        node("dexUsages").performClick()
+        node("usageRow:2").assertIsDisplayed()
+    }
+
+    @Test fun readsAndWritesJumpToDifferentOriginalInstructions() = exercise { ws, index, tasks ->
+        show(ws, index, tasks, declaration(ws, index, false, "VALUE:I"))
+        node("dexUsages").performClick()
+        node("usageRow:3").assertTextContains("<clinit>", substring = true)
+        proof("fields")
+        for ((position, op) in listOf(1 to "sput", 2 to "sget")) {
+            node("usageRow:$position").performClick()
+            checkHighlight(op)
+            node("usageLocation").assertTextContains(src, substring = true)
+            proof(op)
+            node("smaliClose").performClick()
+        }
+        node("usagesClose").performClick()
+        node("dexPopupClose").assertIsDisplayed()
+    }
+
+    @Test fun unusedDeclarationAndScopedReadWriteQuestions() = exercise { ws, index, tasks ->
+        val field = declaration(ws, index, false, "VALUE:I")
+        fun ask(command: String, count: Int, kind: UsageKind, refs: List<IndexRef>) {
+            val view = ProjectIndex(ws.snapshot, refs)
+            val reply = usageAnswer(command, view, ws, true) { false }!!
+            assertEquals(reply, count, view.evidence.size)
+            assertTrue(reply, view.evidence.all { it.dexSite?.kind == kind })
+        }
+        ask("谁读取了这个字段？", 2, UsageKind.READ, listOf(field, index.group(Area.CODE)))
+        ask("谁写入 Worker;->VALUE:I", 2, UsageKind.WRITE, emptyList())
+        ask("谁写入了这个字段？", 1, UsageKind.WRITE, listOf(field))
+        val unused = declaration(ws, index, true, "<init>()V")
+        show(ws, index, tasks, unused)
+        node("dexUsages").performClick()
+        node("usageEmpty").assertIsDisplayed()
+        proof("empty")
+    }
+
+    @Test fun usageToolRespectsScopeAndRestoresSitesAfterDatabaseReopen() = exercise { ws, index, tasks ->
+        val target = declaration(ws, index, false, "VALUE:I")
+        val args = JSONObject().put("path", dst).put("section", "fields").put("usages_id", target.dexMember!!.index)
+        fun context(view: ProjectIndex, mode: WorkspaceAccess = WorkspaceAccess.FILES) =
+            WorkspaceContext(ws, view, "apk", WorkspaceGrant(mode), emptyList())
+        val reader = context(index)
+        assertTrue(context(index, WorkspaceAccess.INDEX).call("inspect_dex", args) { false }.has("error"))
+        val restricted = context(ProjectIndex(ws.snapshot, listOf(target)))
+        val local = restricted.call("inspect_dex", args) { false }
+        assertFalse(local.toString().contains(src))
+        assertEquals(1, local.getJSONArray("items").length())
+        assertTrue(reader.call("inspect_dex", args.put("usage_cursor", "0:-1:0:5")) { false }.has("error"))
+        args.remove("usage_cursor")
+        val empty = reader.call("inspect_dex", args) { false }
+        assertEquals(0, empty.getJSONArray("items").length())
+        val source = reader.call("inspect_dex", args.put("usage_cursor", empty.getString("next_usage_cursor"))) { false }
+        assertEquals(3, source.getJSONArray("items").length())
+        assertFalse(source.toString().contains(".registers"))
+        val sites = reader.evidence.filter { it.dexSite != null }
+        assertEquals(3, sites.map { it.key }.distinct().size)
+        val write = sites.single { it.dexSite?.kind == UsageKind.WRITE }
+        assertEquals(src, write.path)
+        val app = ui.activity.application
+        val name = "sites-${java.util.UUID.randomUUID()}.db"
+        try {
+            SessionDatabase(app, name).use { db ->
+                db.recover("links")
+                val session = db.load("links").selected
+                val turn = Turn("sites", "v1", references = listOf(write))
+                db.begin(session, turn)
+                assertTrue(db.checkpoint(session, turn.copy(status = ReplyState.COMPLETE, evidence = sites)))
+            }
+            val turn = SessionDatabase(app, name).use { it.load("links").turns.single() }
+            assertEquals(sites, turn.evidence)
+            assertEquals(write, turn.references.single())
+            val detail = dexAnswer("这是什么", ProjectIndex(ws.snapshot, listOf(write)), ws, true) { false }!!
+            assertTrue(detail.contains("Worker;->VALUE:I"))
+            show(ws, index, tasks, turn.references.single())
+            checkHighlight("sput")
+        } finally { app.deleteDatabase(name) }
+    }
+
+    @Test fun offlineChatSearchOpensItsSourceAndCanCiteItAgain() = chatNavigation(false)
+    @Test fun offlineChatUsageSourceOpensTheExactCall() = chatNavigation(true)
+
+    private fun chatNavigation(reverse: Boolean) = exercise { ws, index, tasks ->
         val chat = ChatController(SessionDatabase(ui.activity.application, null), DemoModel(true))
         val id = hit(ws, index, dst, DexIndex.METHOD, "scale(I)I")
-        val ref = index.file(dst).copy(dexClass = 0, dexMember = DexMemberId(true, id))
+        val ref = if (!reverse) index.file(dst).copy(dexClass = 0, dexMember = DexMemberId(true, id))
+        else {
+            val query = DexUsages(DexCatalog(ws, index.dexFiles), index.dexFiles.single { it.ref.path == dst },
+                DexMemberId(true, id))
+            index.member(query.page(UsageCursor(1)).hits.first().address)
+        }
         try {
             chat.attach(ws)
             ui.runOnUiThread {
@@ -248,18 +373,22 @@ class CrossDexNavigationTest {
                     }
                 }
             }
-            node("message").performTextInput("查找方法 Worker;->scale(I)I")
+            node("message").performTextInput(if (reverse) "谁调用了 Worker;->scale(I)I" else "查找方法 Worker;->scale(I)I")
             node("send").performClick()
             node("source:" + ref.key).assertIsDisplayed()
             val turn = chat.state.value.conversation!!.turns.single()
             assertEquals(ReplyState.COMPLETE, turn.status)
-            assertEquals(listOf(ref), turn.evidence)
-            assertTrue(turn.answer.contains(dst))
-            proof("chat")
+            assertEquals(ref, turn.evidence.first())
+            assertEquals(if (reverse) 3 else 1, turn.evidence.size)
+            assertTrue(turn.answer.contains(if (reverse) src else dst))
+            proof(if (reverse) "usage-chat" else "chat")
             node("source:" + ref.key).performClick()
-            node("methodSmali").performClick()
-            node("smaliText").assertIsDisplayed()
-            ui.onNodeWithText("mul-int/lit8", substring = true).assertIsDisplayed()
+            if (reverse) checkHighlight("Worker;->scale(I)I")
+            else {
+                node("methodSmali").performClick()
+                node("smaliText").assertIsDisplayed()
+                ui.onNodeWithText("mul-int/lit8", substring = true).assertIsDisplayed()
+            }
             node("citeMember").performClick()
             node("draft:" + ref.key).assertIsDisplayed()
         } finally {

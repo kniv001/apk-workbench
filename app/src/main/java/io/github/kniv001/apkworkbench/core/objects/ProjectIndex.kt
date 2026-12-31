@@ -5,6 +5,8 @@ import java.security.MessageDigest
 import io.github.kniv001.apkworkbench.core.dex.dexPath
 import io.github.kniv001.apkworkbench.core.dex.DexAddress
 import io.github.kniv001.apkworkbench.core.dex.DexMemberId
+import io.github.kniv001.apkworkbench.core.dex.DexSite
+import io.github.kniv001.apkworkbench.core.dex.SMALI_UNITS
 import io.github.kniv001.apkworkbench.core.elf.soPath
 
 /** The project tree classifies paths independently of optional resource decoding. */
@@ -39,9 +41,10 @@ internal data class IndexRef(
     val project: String, val source: String, val revision: String, val area: Area, val path: String? = null,
     val dexClass: Int? = null, // Positions within the cited file, never a new grant.
     val dexMethod: Int? = null, val soSymbol: String? = null,
-    val dexMember: DexMemberId? = null,
+    val dexMember: DexMemberId? = null, val dexSite: DexSite? = null,
 ) {
     val key get() = when {
+        dexSite != null -> "site:$dexClass:${dexMember?.index}:${dexSite.pc}:${dexSite.kind}:$path"
         dexMember != null -> "${dexMember.table}:$dexClass:${dexMember.index}:$path"
         dexMethod != null -> "jni:$dexClass:$dexMethod:$path"
         soSymbol != null -> "export:$soSymbol:$path"
@@ -79,7 +82,7 @@ internal class ProjectIndex(private val snapshot: Snapshot, val scope: List<Inde
     val dexFiles by lazy { visible.filter { dexPath(it.ref.path) } }
     fun member(address: DexAddress): IndexRef {
         require(address.entry in dexFiles)
-        return file(address.entry.ref.path).copy(dexClass = address.owner, dexMember = address.member)
+        return file(address.entry.ref.path).copy(dexClass = address.owner, dexMember = address.member, dexSite = address.site)
     }
 
     fun citeDex(address: DexAddress) { cited += member(address) }
@@ -94,6 +97,7 @@ internal class ProjectIndex(private val snapshot: Snapshot, val scope: List<Inde
         (ref.dexClass == null || (ref.dexClass in 0..65535 && ref.path != null && dexPath(ref.path))) &&
         (ref.dexMethod == null || (ref.dexClass != null && ref.dexMethod in 0..65535)) &&
         (ref.dexMember == null || (ref.dexClass != null && ref.dexMethod == null && ref.dexMember.index in 0..65535)) &&
+        (ref.dexSite == null || (ref.dexMember?.method == true && ref.dexSite.pc in 0 until SMALI_UNITS)) &&
         (ref.soSymbol == null || (ref.path != null && soPath(ref.path) && ref.soSymbol.length <= 512 &&
             ref.soSymbol.startsWith("Java_") && ref.soSymbol.none { it.isISOControl() }))
 

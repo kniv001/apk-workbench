@@ -44,4 +44,13 @@
     <string name="dex_resolving">正在定位声明…</string>
     <string name="dex_ambiguous">归属不唯一，请核对候选来源</string>
     <string name="dex_incomplete">扫描不完整，以下候选尚未确认</string>
+    <string name="dex_usages">查找引用</string>
+    <string name="dex_usage_call">调用</string>
+    <string name="dex_usage_read">读取</string>
+    <string name="dex_usage_write">写入</string>
+    <string name="dex_usage_progress">原始 DEX · 已查 %1$d/%2$d 份 · 命中 %3$d</string>
+    <string name="dex_usage_partial">跳过 %1$d 项，结果不完整</string>
+    <string name="dex_usage_empty">未找到直接调用或字段读写。</string>
+    <string name="dex_usage_original">原始 DEX · %1$s %2$s</string>
+    <string name="dex_usage_uncertain">声明无法唯一确认，已停止查找。</string>
 </resources>

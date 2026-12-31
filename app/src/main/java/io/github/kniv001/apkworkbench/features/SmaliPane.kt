@@ -1,7 +1,9 @@
 package io.github.kniv001.apkworkbench.features
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -26,19 +28,20 @@ import kotlinx.coroutines.*
 
 internal val LocalSmali = staticCompositionLocalOf<SmaliTasks?> { null }
 
-private data class CodeBlock(val text: String, val reference: DexSymbol? = null)
+private data class CodeBlock(val text: String, val reference: DexSymbol? = null, val marked: Boolean = false)
 
-private fun codeBlocks(text: String): List<CodeBlock> = buildList {
+private fun codeBlocks(text: String, focusLine: Int = -1): List<CodeBlock> = buildList {
     val lines = mutableListOf<String>()
     fun flush() {
         if (lines.isNotEmpty()) add(CodeBlock(lines.joinToString("\n")))
         lines.clear()
     }
-    for (line in text.lineSequence()) {
+    for ((number, line) in text.lineSequence().withIndex()) {
         val ref = DexSymbol.instruction(line)
-        if (ref != null) flush()
+        val marked = number == focusLine
+        if (ref != null || marked) flush()
         for (chunk in line.chunked(512).ifEmpty { listOf("") }) {
-            if (ref != null) add(CodeBlock(chunk, ref))
+            if (ref != null || marked) add(CodeBlock(chunk, ref, marked))
             else {
                 lines += chunk
                 if (lines.size == 12) flush()
@@ -51,12 +54,14 @@ private fun codeBlocks(text: String): List<CodeBlock> = buildList {
 @Composable
 internal fun SmaliPane(
     tasks: SmaliTasks, ws: ReadWorkspace, entry: Entry, book: EditBook?, owner: DexClass,
-    methods: List<DexMember>, initial: DexMember, onFailure: (Problem) -> Unit, close: () -> Unit,
+    methods: List<DexMember>, initial: DexMember, onFailure: (Problem) -> Unit, site: DexSite? = null, close: () -> Unit,
 ) {
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val failure by rememberUpdatedState(onFailure)
         var index by rememberSaveable(owner.index, initial.index) { mutableIntStateOf(methods.indexOf(initial)) }
         val member = methods[index]
+        val focus = site?.takeIf { member == initial }
+        val address = DexAddress(entry, owner.index, DexMemberId(true, member.index), focus)
         var input by remember(ws, entry, book) { mutableStateOf<SmaliInput?>(null) }
         var section by remember(ws, entry, book, member) { mutableStateOf<Section?>(null) }
         var unavailable by remember(ws, entry, book, member) { mutableStateOf(false) }
@@ -64,8 +69,22 @@ internal fun SmaliPane(
         var jump by remember(ws, entry, book, member) { mutableStateOf<DexSymbol?>(null) }
         val canFollow = LocalLinkDepth.current < 6
         // Keep the read in the visible dialog and cancel it with the selected method.
-        LaunchedEffect(ws, entry, book, member) {
+        LaunchedEffect(ws, entry, book, member, focus) {
             try {
+                if (focus != null) {
+                    // Cached and edited text have no verified PC mapping. Re-read just the selected original body.
+                    val marker = SmaliMarker(focus)
+                    val content = withContext(Dispatchers.IO) {
+                        ws.verifySnapshot { !isActive }
+                        val dex = DexReader(ws, entry) { !isActive }
+                        val text = dex.smali(member, marker = marker) { ensureActive() }
+                        dex.verify()
+                        Section(text, hit = false, stored = false)
+                    }
+                    blocks = withContext(Dispatchers.Default) { codeBlocks(content.text, marker.line) }
+                    section = content
+                    return@LaunchedEffect
+                }
                 val source = input ?: withContext(Dispatchers.IO) { SmaliInput(ws, entry, book) }.also {
                     val work = tasks.state.value
                     if (work.path == entry.ref.path && work.key != it.key) tasks.pause()
@@ -92,10 +111,14 @@ internal fun SmaliPane(
                         Text(member.signature, maxLines = 2, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.titleSmall)
                     }
-                    MemberCitation(DexAddress(entry, owner.index, DexMemberId(true, member.index)))
+                    MemberCitation(address)
                     TextButton(onClick = close, modifier = Modifier.testTag("smaliClose")) { Text(stringResource(R.string.close)) }
                 }
-                if (source != null) SmaliControl(tasks, source, section, source.savedText(owner, member) != null,
+                if (focus != null) {
+                    Text(stringResource(R.string.dex_usage_original, stringResource(focus.kind.label()), focus.offset) +
+                        " · " + entry.ref.path, Modifier.padding(horizontal = 16.dp, vertical = 8.dp).testTag("usageLocation"),
+                        style = MaterialTheme.typography.labelMedium, color = selectionColor())
+                } else if (source != null) SmaliControl(tasks, source, section, source.savedText(owner, member) != null,
                     book?.head?.version ?: 0, failure)
                 HorizontalDivider()
                 Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -103,11 +126,16 @@ internal fun SmaliPane(
                         unavailable -> Text(stringResource(R.string.smali_unavailable), Modifier.padding(16.dp))
                         section == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
                         else -> key(member.index) {
+                            val first = remember(blocks) { blocks.indexOfFirst { it.marked }.coerceAtLeast(0) }
+                            val scroll = rememberLazyListState(first)
                             SelectionContainer {
-                                LazyColumn(Modifier.fillMaxSize().testTag("smaliText"), contentPadding = PaddingValues(12.dp)) {
+                                LazyColumn(Modifier.fillMaxSize().testTag("smaliText"), state = scroll,
+                                    contentPadding = PaddingValues(12.dp)) {
                                     items(blocks) { block ->
                                         val ref = block.reference?.takeIf { canFollow }
-                                        val action = if (ref == null) Modifier else Modifier.fillMaxWidth()
+                                        val mark = if (block.marked) Modifier.fillMaxWidth().testTag("usageHighlight")
+                                            .background(selectionColor().copy(alpha = 0.19f)) else Modifier
+                                        val action = if (ref == null) mark else mark.fillMaxWidth()
                                             .testTag("smaliLink:" + ref.text).clickable { jump = ref }
                                         Text(block.text, action, fontFamily = FontFamily.Monospace,
                                             color = if (ref == null) MaterialTheme.colorScheme.onSurface else selectionColor(),
@@ -124,6 +152,7 @@ internal fun SmaliPane(
                         Text(stringResource(R.string.smali_prev))
                     }
                     Text("${index + 1} / ${methods.size}", style = MaterialTheme.typography.labelMedium)
+                    UsagesButton(ws, address.copy(site = null), onFailure)
                     TextButton({ index++ }, enabled = index < methods.lastIndex, modifier = Modifier.testTag("smaliNext")) {
                         Text(stringResource(R.string.smali_next))
                     }

@@ -39,7 +39,7 @@ internal data class DexSymbol(val method: Boolean, val owner: String, val signat
     }
 }
 
-internal data class DexAddress(val entry: Entry, val owner: Int, val member: DexMemberId? = null)
+internal data class DexAddress(val entry: Entry, val owner: Int, val member: DexMemberId? = null, val site: DexSite? = null)
 internal enum class Resolution { FOUND, MISSING, AMBIGUOUS, PARTIAL }
 internal data class DexResolution(val symbol: DexSymbol, val matches: List<DexAddress>, val status: Resolution) {
     val unique get() = matches.singleOrNull()?.takeIf { status == Resolution.FOUND }
@@ -49,13 +49,13 @@ internal data class DexCursor(val file: Int = 0, val offset: Int = 0)
 internal data class DexFilePage(val entry: Entry, val batch: DexBatch, val next: DexCursor?, val unavailable: Boolean)
 
 /** Explicit file set from the viewer or the current conversation. Never widens a scoped query. */
-internal class DexCatalog(private val ws: ReadWorkspace, val files: List<Entry>) {
+internal class DexCatalog(internal val ws: ReadWorkspace, val files: List<Entry>) {
     init {
         val entries = ws.snapshot.entries.toHashSet()
         require(files.distinct().size == files.size && files.all { it in entries && dexPath(it.ref.path) })
     }
 
-    private fun unavailable(error: WorkspaceException) = error.problem in setOf(
+    internal fun unavailable(error: WorkspaceException) = error.problem in setOf(
         Problem.APK_ENTRY, Problem.APK_METHOD, Problem.APK_PREFIX, Problem.LIMIT, Problem.RANGE, Problem.NOT_SEEKABLE,
     )
 

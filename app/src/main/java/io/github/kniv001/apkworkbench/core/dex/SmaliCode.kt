@@ -10,7 +10,7 @@ internal const val SMALI_UNITS = 16384
 internal const val SMALI_BYTES = 256 * 1024
 
 /** Read-only method view. Unsupported encodings fail this section, never the class or the editor. */
-internal fun DexReader.smali(member: DexMember, saved: String? = null, check: () -> Unit = {}): String {
+internal fun DexReader.smali(member: DexMember, saved: String? = null, marker: SmaliMarker? = null, check: () -> Unit = {}): String {
     dexCheck(member.method && member.codeOffset > 0)
     val flags = AccessFlags.formatAccessFlagsForMethod(member.access)
     val text = buildString {
@@ -20,7 +20,7 @@ internal fun DexReader.smali(member: DexMember, saved: String? = null, check: ()
         if (saved == null) {
             val body = smaliBody(member)
             appendLine("    .registers ${body.registers}")
-            append(SmaliCode(this@smali, body, check).render(catches(member, body)))
+            append(SmaliCode(this@smali, body, check).render(catches(member, body), marker))
         } else {
             for (line in saved.lineSequence()) append("    ").appendLine(line)
         }
@@ -32,9 +32,26 @@ internal fun DexReader.smali(member: DexMember, saved: String? = null, check: ()
 
 private val opcodeTables = java.util.concurrent.ConcurrentHashMap<Int, Opcodes>()
 
+internal fun payloadWidth(words: List<Int>, pc: Int): Int {
+    fun word(offset: Int) = words.getOrNull(pc + offset) ?: throw DexFailure(DexProblem.INVALID)
+    return when (words[pc]) {
+        0x100 -> 4 + 2 * word(1)
+        0x200 -> 2 + 4 * word(1)
+        0x300 -> {
+            val count = word(2) or (word(3) shl 16)
+            dexCheck(word(1) in setOf(1, 2, 4, 8) && count in 0..4096, DexProblem.LIMIT)
+            4 + (count * word(1) + 1) / 2
+        }
+        else -> throw DexFailure(DexProblem.INVALID)
+    }
+}
+
+internal fun opcodeTable(dexVersion: String): Opcodes =
+    opcodeTables.computeIfAbsent(dexVersion.toInt()) { Opcodes.forDexVersion(it) }
+
 private class SmaliCode(val dex: DexReader, val body: DexBody, val check: () -> Unit) {
     private val words = body.words
-    private val ops = opcodeTables.computeIfAbsent(dex.header.version.toInt()) { Opcodes.forDexVersion(it) }
+    private val ops = opcodeTable(dex.header.version)
     private val labels = mutableSetOf<Int>()
     private val data = mutableMapOf<Int, Pair<Int, Int>>()
     private val lines = linkedMapOf<Int, String>()
@@ -53,7 +70,7 @@ private class SmaliCode(val dex: DexReader, val body: DexBody, val check: () -> 
         return label(dst.toInt())
     }
 
-    fun render(handlers: List<DexCatch>): String {
+    fun render(handlers: List<DexCatch>, marker: SmaliMarker?): String {
         var chars = 0
         val payloads = mutableListOf<Int>()
         while (pc < words.size) {
@@ -64,7 +81,7 @@ private class SmaliCode(val dex: DexReader, val body: DexBody, val check: () -> 
             val line = if (id == 0 && raw != 0) {
                 dexCheck(pc % 2 == 0)
                 payloads += pc
-                pc += payloadWidth(raw)
+                pc += payloadWidth(words, pc)
                 ""
             } else {
                 val op = ops.getOpcodeByValue(id) ?: throw DexFailure(DexProblem.INVALID)
@@ -94,10 +111,22 @@ private class SmaliCode(val dex: DexReader, val body: DexBody, val check: () -> 
         }
         dexCheck(labels.all { it in lines || it == body.units })
         return buildString {
+            var row = 2 // .method and .registers
             for ((at, line) in lines) {
-                if (at in labels) appendLine(label(at))
+                if (at in labels) {
+                    appendLine(label(at))
+                    row++
+                }
+                if (marker != null) {
+                    if (at == marker.site.pc) {
+                        dexCheck(usageKind(words[at] and 255) == marker.site.kind)
+                        marker.line = row
+                    }
+                    row += 1 + line.count { it == '\n' }
+                }
                 appendLine(line)
             }
+            dexCheck(marker == null || marker.line >= 0)
             if (body.units in labels) appendLine(label(body.units))
             for (h in handlers) {
                 append(if (h.type == null) ".catchall" else ".catch ${h.type}")
@@ -167,17 +196,6 @@ private class SmaliCode(val dex: DexReader, val body: DexBody, val check: () -> 
             Format51l -> "${reg(aa)}, ${(int(1).toLong() and 0xffffffffL) or (int(3).toLong() shl 32)}L"
             else -> throw DexFailure(DexProblem.INVALID)
         }
-    }
-
-    private fun payloadWidth(tag: Int): Int = when (tag) {
-        0x100 -> 4 + 2 * word(1)
-        0x200 -> 2 + 4 * word(1)
-        0x300 -> {
-            val count = int(2)
-            dexCheck(word(1) in setOf(1, 2, 4, 8) && count in 0..4096, DexProblem.LIMIT)
-            4 + (count * word(1) + 1) / 2
-        }
-        else -> throw DexFailure(DexProblem.INVALID)
     }
 
     private fun payload(): String = buildString {

@@ -17,6 +17,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.kniv001.apkworkbench.core.apk.*
 import io.github.kniv001.apkworkbench.core.dex.DexCatalog
+import io.github.kniv001.apkworkbench.core.dex.DexUsages
+import io.github.kniv001.apkworkbench.core.dex.UsageCursor
 import io.github.kniv001.apkworkbench.core.dex.DexCursor
 import io.github.kniv001.apkworkbench.core.dex.DexMemberId
 import io.github.kniv001.apkworkbench.core.objects.ProjectIndex
@@ -177,6 +179,35 @@ class SmaliTest {
             log.appendText("multiFiles=${catalog.files.size} pages=$pages last=${ids.last()} " +
                 "scanUs=${(found - start) / 1000} resolveUs=${(System.nanoTime() - found) / 1000} " +
                 "window=${input.ws.stats().bytesRead - bytes}\n")
+            val runtime = Runtime.getRuntime()
+            fun heapKiB() = (runtime.totalMemory() - runtime.freeMemory()) / 1024
+            val heapStart = heapKiB()
+            var high = heapStart
+            val pssStart = android.os.Debug.getPss()
+            val reverseStart = System.nanoTime()
+            val readAt = input.ws.stats().bytesRead
+            val stats = (input.ws.indexedSource as ApkSource).stats()
+            val usages = DexUsages(catalog, input.entry, target.member!!)
+            var at: UsageCursor? = UsageCursor()
+            var visited = 0
+            var steps = 0
+            var skipped = 0
+            while (at != null) {
+                val page = usages.page(at)
+                assertTrue(page.hits.isEmpty())
+                high = maxOf(high, heapKiB())
+                visited += page.scanned
+                skipped += page.skipped
+                steps++
+                at = page.next
+            }
+            val after = (input.ws.indexedSource as ApkSource).stats()
+            log.appendText("reversePages=$steps scanned=$visited skipped=$skipped " +
+                "elapsedUs=${(System.nanoTime() - reverseStart) / 1000} window=${input.ws.stats().bytesRead - readAt} " +
+                "archive=${after.archiveBytes - stats.archiveBytes} inflated=${after.inflatedBytes - stats.inflatedBytes}\n")
+            log.appendText("heapStartKiB=$heapStart heapPageHighKiB=$high pssStartKiB=$pssStart pssEndKiB=${android.os.Debug.getPss()}\n")
+            assertTrue(visited >= 8000)
+            assertEquals(0, skipped)
             show(input, tasks, null)
             node("dexMethods").performClick()
             node("dexSearch").performTextReplacement("calc0(I)I")

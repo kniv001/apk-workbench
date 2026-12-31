@@ -1,5 +1,7 @@
 package io.github.kniv001.apkworkbench.data
 
+import io.github.kniv001.apkworkbench.core.dex.DexSite
+import io.github.kniv001.apkworkbench.core.dex.UsageKind
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
@@ -49,6 +51,7 @@ internal class SessionDatabase(context: Context, name: String? = "sessions.db") 
             .put(ref.area.name).put(ref.path.orEmpty()).put(ref.dexClass ?: -1)
             .put(ref.dexMethod ?: -1).put(ref.soSymbol.orEmpty()).apply {
                 ref.dexMember?.let { put(it.method).put(it.index) }
+                ref.dexSite?.let { put(it.pc).put(it.kind.name) }
             })
         return rows.toString()
     }
@@ -62,7 +65,8 @@ internal class SessionDatabase(context: Context, name: String? = "sessions.db") 
                 Area.valueOf(row.getString(3)), row.getString(4).ifEmpty { null },
                 row.optInt(5, -1).takeUnless { it == -1 }, row.optInt(6, -1).takeUnless { it == -1 },
                 row.optString(7, "").ifEmpty { null },
-                if (row.length() > 8) io.github.kniv001.apkworkbench.core.dex.DexMemberId(row.getBoolean(8), row.getInt(9)) else null)
+                if (row.length() > 8) io.github.kniv001.apkworkbench.core.dex.DexMemberId(row.getBoolean(8), row.getInt(9)) else null,
+                if (row.length() >= 12) DexSite(row.getInt(10), UsageKind.valueOf(row.getString(11))) else null)
         }
     }
 

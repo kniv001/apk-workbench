@@ -44,4 +44,13 @@
     <string name="dex_resolving">Locating declaration…</string>
     <string name="dex_ambiguous">Multiple definitions · Check the source</string>
     <string name="dex_incomplete">Incomplete scan · Unconfirmed candidates</string>
+    <string name="dex_usages">Find usages</string>
+    <string name="dex_usage_call">Call</string>
+    <string name="dex_usage_read">Read</string>
+    <string name="dex_usage_write">Write</string>
+    <string name="dex_usage_progress">Original DEX · Checked %1$d/%2$d · Matches %3$d</string>
+    <string name="dex_usage_partial">Skipped %1$d. Results may be incomplete.</string>
+    <string name="dex_usage_empty">No direct calls or field accesses found.</string>
+    <string name="dex_usage_original">Original DEX · %1$s %2$s</string>
+    <string name="dex_usage_uncertain">Could not confirm a unique declaration.</string>
 </resources>

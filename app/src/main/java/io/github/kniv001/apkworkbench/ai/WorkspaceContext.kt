@@ -85,6 +85,9 @@ internal class WorkspaceContext(
             if (dexAvailable) ref.dexMember?.let {
                 row.put("section", if (it.method) "methods" else "fields").put("member_id", it.index)
             }
+            if (dexAvailable) ref.dexSite?.let {
+                row.put("pc", it.pc).put("kind", it.kind.name)
+            }
             if (jniAvailable && ref.path != null && symbolAllowed(ref.path)) {
                 ref.dexMethod?.let { row.put("method_id", it) }
                 ref.soSymbol?.let { row.put("export", it) }
@@ -169,6 +172,20 @@ internal class WorkspaceContext(
                 val section = if (args.has("section")) args.opt("section") as? String ?: return invalid() else null
                 if (section != null && (owner != null || section !in setOf("methods", "fields"))) return invalid()
                 try {
+                    if (args.has("usage_cursor") && !args.has("usages_id")) return invalid()
+                    if (args.has("usages_id")) {
+                        val id = number("usages_id", -1)
+                        if (entry == null || id !in 0L..65535L || section == null ||
+                            args.has("file_index") || args.has("resolve_id") || args.has("offset") ||
+                            args.has("query") || owner != null) return invalid()
+                        val cursor = if (args.has("usage_cursor"))
+                            UsageCursor.parse(args.opt("usage_cursor") as? String ?: return invalid()) ?: return invalid()
+                        else UsageCursor()
+                        val catalog = DexCatalog(source, index.dexFiles.filter { symbolAllowed(it.ref.path) })
+                        return inspectUsages(catalog, entry, DexMemberId(section == "methods", id.toInt()), cursor, cancelled) {
+                            reads += index.member(it)
+                        }
+                    }
                     if (args.has("file_index") || args.has("resolve_id")) {
                         val catalog = DexCatalog(source, index.dexFiles.filter { symbolAllowed(it.ref.path) })
                         if (args.has("file_index")) {

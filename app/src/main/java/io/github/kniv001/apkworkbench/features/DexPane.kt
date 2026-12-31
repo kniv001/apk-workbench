@@ -106,7 +106,11 @@ internal fun DexPane(
     var all by rememberSaveable(entry.ref.path) { mutableStateOf(false) }
     val multi = if (all && catalog.files.size > 1) catalog else null
     val cited = LocalDexLinks.current?.target?.takeIf { it.path == entry.ref.path }
-    var target by remember(ws, entry, cited) { mutableStateOf(cited?.dexMember) }
+    var target by remember(ws, entry, cited) { mutableStateOf(cited?.takeIf { it.dexSite == null }?.dexMember) }
+    var position by remember(ws, entry, cited) { mutableStateOf(cited?.dexSite) }
+    if (owner != null && cited?.dexClass == owner && position != null) {
+        UsagePreview(ws, DexAddress(entry, owner, cited.dexMember, position), onFailure) { position = null }
+    }
     val filter = query.trim()
     val results = remember(ws, entry, table, filter, multi) { DexResults() }
     val scroll = key(ws, entry, table, filter, multi) { rememberLazyListState() }
@@ -375,9 +379,11 @@ internal fun DexMembers(
         val saved = savedMethods[key]
         val display = if (saved != null) stringResource(R.string.method_saved, book?.head?.version ?: 0) +
             "\n" + saved.text + "\n\n" + stringResource(R.string.method_original) + "\n" else ""
+        val declaration = DexAddress(entry, index, DexMemberId(member.method, member.index))
         DexPopup("#" + member.index, body.result?.let {
             item.owner.descriptor + "->" + member.signature + "\n\n" + display + "access_flags 0x" + member.access.toString(16) + "\n" + it
-        }, body.error, openWith, address = DexAddress(entry, index, DexMemberId(member.method, member.index)), onSmali = if (tasks != null && member.codeOffset != 0) ({
+        }, body.error, openWith, address = declaration,
+            actions = { UsagesButton(ws, declaration, onFailure) }, onSmali = if (tasks != null && member.codeOffset != 0) ({
             selected = null
             preview = member
         }) else null, onEdit = if (host != null && body.result != null && member.codeOffset != 0 &&
@@ -395,9 +401,25 @@ internal fun DexMembers(
     }
 }
 
+/** A usage points into the imported code, including when a newer draft exists. */
+@Composable
+internal fun UsagePreview(ws: ReadWorkspace, address: DexAddress, onFailure: (Problem) -> Unit, close: () -> Unit) {
+    val tasks = LocalSmali.current
+    val state = loadDex(ws, address.entry, address.owner, onFailure) { detail(address.owner) }
+    val cls = state.result
+    val methods = remember(cls) { cls?.members.orEmpty().filter { it.codeOffset != 0 } }
+    val selected = methods.singleOrNull { it.index == address.member?.index }
+    if (cls != null && selected != null && tasks != null && address.site != null) {
+        SmaliPane(tasks, ws, address.entry, null, cls.owner, methods, selected, onFailure, address.site, close)
+    } else if (state.error != null || cls != null) {
+        AlertDialog(onDismissRequest = close, text = { Text(stringResource(R.string.smali_unavailable)) },
+            confirmButton = { TextButton(onClick = close) { Text(stringResource(R.string.close)) } })
+    }
+}
+
 @Composable
 private fun DexPopup(title: String, text: String?, error: DexProblem?, openWith: () -> Unit,
-    address: DexAddress? = null, onJni: (() -> Unit)? = null, onEdit: (() -> Unit)? = null, onSmali: (() -> Unit)? = null, close: () -> Unit,
+    actions: @Composable () -> Unit = {}, address: DexAddress? = null, onJni: (() -> Unit)? = null, onEdit: (() -> Unit)? = null, onSmali: (() -> Unit)? = null, close: () -> Unit,
 ) {
     AlertDialog(onDismissRequest = close, title = {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -407,9 +429,12 @@ private fun DexPopup(title: String, text: String?, error: DexProblem?, openWith:
             if (address != null) MemberCitation(address)
         }
     }, text = {
-        if (text == null) DexStatus(error) { close(); openWith() }
-        else SelectionContainer {
-            Text(text, Modifier.verticalScroll(rememberScrollState()), fontFamily = FontFamily.Monospace)
+        Column {
+            if (text != null || error != null) actions()
+            if (text == null) DexStatus(error) { close(); openWith() }
+            else SelectionContainer {
+                Text(text, Modifier.verticalScroll(rememberScrollState()), fontFamily = FontFamily.Monospace)
+            }
         }
     }, dismissButton = {
         // Loading the body resizes the dialog. Publish its actions together once the content is ready.

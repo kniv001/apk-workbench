@@ -162,6 +162,7 @@ internal fun DexFailure.safeMessage() = when (reason) {
 internal fun dexAnswer(
     prompt: String, index: ProjectIndex, ws: ReadWorkspace, zh: Boolean, cancelled: () -> Boolean,
 ): String? {
+    if (index.dexFiles.isNotEmpty()) usageAnswer(prompt, index, ws, zh, cancelled)?.let { return it }
     val q = prompt.lowercase()
     if (listOf("修改", "删除", "清空", "执行", "运行", "写入", "覆盖", "delete", "write", "execute").any { it in q }) return null
     val focus = index.scope.filter { it.dexClass != null }
@@ -196,6 +197,12 @@ internal fun dexAnswer(
                             val actual = item.members.singleOrNull { it.method == member.method && it.index == member.index }
                                 ?: throw DexFailure(DexProblem.INVALID)
                             append("\n\n`" + shown(item.owner.descriptor + "->" + actual.signature) + "` #" + actual.index)
+                            focus[pos].dexSite?.let { site ->
+                                val marker = SmaliMarker(site)
+                                val original = dex.smali(actual, marker = marker)
+                                val linked = DexSymbol.instruction(original.lines()[marker.line]) ?: throw DexFailure(DexProblem.INVALID)
+                                append("\n" + site.kind.name + " " + site.offset + " → " + shown(linked.text))
+                            }
                             return@detail
                         }
                         val count = item.members.count { it.method }
@@ -207,7 +214,7 @@ internal fun dexAnswer(
                     }
                 }
                 dex.verify()
-                if (selected != null && member != null) index.citeDex(DexAddress(file, selected, member))
+                if (selected != null && member != null) index.citeDex(DexAddress(file, selected, member, focus[pos].dexSite))
                 else index.citeDex(file, selected)
                 append(text)
             } catch (failure: DexFailure) {

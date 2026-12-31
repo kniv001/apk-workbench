@@ -251,7 +251,7 @@ internal class DexReader private constructor(
     }
     private val definitions by lazy(LazyThreadSafetyMode.NONE) { indexClasses() }
 
-    fun classIndex(descriptor: String): Int? {
+    private fun typeIndex(descriptor: String): Int? {
         fun at(i: Int) = name(uint(types.row(i)))
         var lo = 0
         var hi = types.count
@@ -261,7 +261,37 @@ internal class DexReader private constructor(
         }
         if (lo == types.count || at(lo) != descriptor) return null
         dexCheck(lo + 1 == types.count || at(lo + 1) != descriptor)
-        return definitions[lo].takeIf { it >= 0 }
+        return lo
+    }
+
+    fun classIndex(descriptor: String): Int? = typeIndex(descriptor)?.let { definitions[it].takeIf { id -> id >= 0 } }
+
+    /** Use sorted class and name columns to narrow the local ID range before decoding prototypes. */
+    internal fun localId(symbol: DexSymbol): Int? {
+        val owner = typeIndex(symbol.owner) ?: return null
+        val table = if (symbol.method) methods else fields
+        val targetName = symbol.signature.substringBefore(if (symbol.method) '(' else ':')
+        fun compare(id: Int): Int {
+            val at = table.row(id)
+            val byOwner = short(at).compareTo(owner)
+            return if (byOwner != 0) byOwner else name(uint(at + 4)).compareTo(targetName)
+        }
+        var low = 0
+        var high = table.count
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            if (compare(mid) < 0) low = mid + 1 else high = mid
+        }
+        var found: Int? = null
+        while (low < table.count && compare(low) == 0) {
+            val text = if (symbol.method) methodSymbol(low) else fieldSymbol(low)
+            if (text == symbol.text) {
+                dexCheck(found == null)
+                found = low
+            }
+            low++
+        }
+        return found
     }
 
     internal fun prototype(index: Int): String {
@@ -287,15 +317,40 @@ internal class DexReader private constructor(
         return members(at, uint(at), true)
     }
 
-    private fun members(at: Int, typeId: Int, nativeOnly: Boolean): List<DexMember> {
-        val members = mutableListOf<DexMember>()
+    private fun members(at: Int, typeId: Int, nativeOnly: Boolean): List<DexMember> = buildList {
+        var total = 0
+        visitMembers(at, typeId, nativeOnly) { method, id, row, flags, code, direct ->
+            val key = name(uint(row + 4))
+            val other = short(row + 2)
+            val signature = if (method) key + prototype(other) else key + ":" + type(other)
+            total += signature.length
+            dexCheck(total <= 524288, DexProblem.LIMIT)
+            add(DexMember(method, id, signature, flags, code, direct))
+        }
+    }
+
+    /** The reverse scan only needs numeric locations until a method actually matches. */
+    internal data class CodeRef(val index: Int, val offset: Int)
+
+    internal fun codeRefs(owner: Int): List<CodeRef> = buildList {
+        val at = classes.row(owner)
+        val typeId = uint(at)
+        dexCheck(typeId < types.count)
+        visitMembers(at, typeId, false) { _, id, _, _, offset, _ ->
+            if (offset != 0) add(CodeRef(id, offset))
+        }
+    }
+
+    private inline fun visitMembers(
+        at: Int, typeId: Int, nativeOnly: Boolean,
+        accept: (method: Boolean, id: Int, row: Int, flags: Int, code: Int, direct: Boolean) -> Unit,
+    ) {
         val start = uint(at + 24)
         if (start != 0) {
             val cursor = Cursor(pointer(start))
             val sizes = List(4) { cursor.uleb() }
             dexCheck(sizes.sumOf { it.toLong() } <= 8192, DexProblem.LIMIT)
             val seen = hashSetOf<Pair<Boolean, Int>>()
-            var total = 0
             for ((group, count) in sizes.withIndex()) {
                 val method = group >= 2
                 var id = 0
@@ -313,16 +368,10 @@ internal class DexReader private constructor(
                     dexCheck(short(row) == typeId && seen.add(method to id))
                     if (nativeOnly) dexCheck(code == 0 && flags and 0x400 == 0)
                     if (code != 0) range(pointer(code, 4), 16)
-                    val key = name(uint(row + 4))
-                    val other = short(row + 2)
-                    val signature = if (method) key + prototype(other) else key + ":" + type(other)
-                    total += signature.length
-                    dexCheck(total <= 524288, DexProblem.LIMIT)
-                    members += DexMember(method, id, signature, flags, code, direct = group == 2)
+                    accept(method, id, row, flags, code, group == 2)
                 }
             }
         }
-        return members
     }
 
     /** Resolve an ID only on selection. A referenced type need not be defined in this DEX. */
@@ -410,11 +459,19 @@ internal class DexReader private constructor(
 
     private fun readBody(member: DexMember, maxWords: Int): DexBody {
         dexCheck(member.method && member.codeOffset != 0)
-        val at = pointer(member.codeOffset, 4)
+        return readCode(member.codeOffset, maxWords)
+    }
+
+    internal fun usageBody(ref: CodeRef) = readCode(ref.offset, SMALI_UNITS, complete = true)
+
+    private fun readCode(offset: Int, maxWords: Int, complete: Boolean = false): DexBody {
+        val at = pointer(offset, 4)
         val units = uint(at + 12)
+        if (complete) dexCheck(units in 1..maxWords, DexProblem.LIMIT)
         dexCheck(units <= (length - at - 16) / 2 && short(at) >= short(at + 2))
         return DexBody(short(at), short(at + 2), short(at + 4), units,
-            List(minOf(units, maxWords)) { if (it % 256 == 0) tick(); short(at + 16 + it * 2) }, short(at + 6), uint(at + 8))
+            IntArray(minOf(units, maxWords)) { if (it % 256 == 0) tick(); short(at + 16 + it * 2) }.asList(),
+            short(at + 6), uint(at + 8))
     }
 
     fun verify() = verifySource()
